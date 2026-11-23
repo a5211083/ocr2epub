@@ -1,0 +1,10 @@
+{
+ "toc_repair": {
+  "enabled": true,
+  "books": {
+   "wenxuan": {
+    "paren_entry_skip": true
+   }
+  }
+ }
+}

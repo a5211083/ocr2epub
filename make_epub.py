@@ -24,7 +24,7 @@ import zipfile
 from datetime import datetime, timezone
 from xml.etree import ElementTree as ET
 
-__VERSION__ = "v1.10-meta1119"
+__VERSION__ = "v1.12b-stubguard1122"
 
 # Windows GBK 控制台防护：不可编码字符按替换符输出，不抛 UnicodeEncodeError
 try:
@@ -168,7 +168,13 @@ def _match_block(block, t, bare, prof, nxt=""):
     裸标题要求首行无句读，防止正文短句误命中。
     v1.3：标题等值命中不得来自目录条目行——目录条目剥尾码后与章题等值
     （"我们今天为什么需要导读书？/iii"），会把章起点锚到目录页、卷首目录
-    整块丢失（lacan 实证）。真章题行永不以页码收尾。"""
+    整块丢失（lacan 实证）。真章题行永不以页码收尾。
+    v1.11e：v1.11d 的"前块末行延续符即否决"守卫撤销（rb）。该守卫是
+    单信号否决（一个逗号/顿号即可否决章切分，无协同证据、无拒判留痕），
+    字符类对诗书构成系统性误伤面（文选型书行尾逗号顿号常态）——与
+    SHDR 形态+结构双闸、v0.9n28 内容锚定的项目判例模式相悖。Saintsbury
+    残块问题的正解是 sidecar 精确目录区间（见规范第 6 节回归战役立案），
+    不在命中侧加单信号闸。"""
     s = block.strip().lstrip(">")          # v1.8：注入标记残留（">总序"）剥除
     _lines = block.split("\n")
     first = _lines[0].strip().lstrip(">")
@@ -280,7 +286,51 @@ def split_chapters(blocks, titles, notes_head, search_from, pre_scan=True, prof=
                 if _norm(_n1) in _tset:
                     _n2 = blocks[_k + 2].strip() if _k + 2 < len(blocks) else ''
                     return len(_n2) > 45
+                # v1.11 第三档：章题后随块非目录貌（无点线/括注页码，≤45 字）
+                # 即真章题。诗行短块书正文段恒短，前两档永不触发，目录守卫
+                # 过伸吞正文题（文选书 65 题实证）；目录条目的后随块必带点线
+                # 或括注页码，故不触发。已知边界：目录条目点线全失的 OCR 会
+                # 过早破界（此类目录无点线即非目录，可接受）。
+                # v1.11c：第三档须锚孤立——前块非侧车题、且后 3 块内 <2 个
+                # 侧车题。Saintsbury 目录部题簇（CONTENTS./BOOK IV./
+                # RENAISSANCE CRITICISM./CHAPTER I./INTRODUCTORY—ERASMUS.
+                # 全为侧车题连块）内每块都被簇邻居拦下；文选诗行正文均非
+                # 侧车题，真章题锚仍孤立，照常触发。v1.11b 的目录貌短窗版
+                # 被诗行省略号误伤（回滚）；簇规则不依赖省略号/页码等排版
+                # 证据，对两类书同时成立。过伸回退 v1.10c 行为（安全），
+                # 欠伸才是事故。
+                if _n1 and not re.search(r"[⋯…]{2,}|[.·]{3,}|[(（]\s*\d{1,4}|\d{1,4}\s*[)）]|\d{1,4}\s*$", _n1):
+                    _prev_ok = _k == 0 or _norm(blocks[_k - 1]) not in _tset
+                    _clus = sum(1 for b in blocks[_k + 1: _k + 4]
+                                if _norm(b) in _tset)
+                    if _prev_ok and _clus < 2:
+                        return True
                 return False
+            # v1.12 题录直列档：锚后呈"裸题行/点线题录行"直列的目录按
+            # 直列定界（文选型：作者/类目题行+作品条目交替；Saintsbury
+            # 部题簇+点线条目同纹）。逐块延拓：整块归一化等值于侧车题，
+            # 或含点线/括注/行尾页码的题录行；花饰页码行（·N·）与空块
+            # 视为列内跳过；直列 ≥2 块才成立，否则退回下方启发式扫描。
+            _LMAX = 500
+            _zk = _i + 1
+            while _zk < len(blocks) and _zk - _i - 1 < _LMAX:
+                _b = blocks[_zk].strip()
+                if not _b or re.fullmatch(r"·\s*\d{1,4}\s*·", _b):
+                    _zk += 1
+                    continue
+                _bls = [l.strip() for l in blocks[_zk].splitlines()
+                        if l.strip()]
+                _t_only = bool(_bls) and all(_norm(l) in _tset
+                                             for l in _bls)
+                _entry = bool(re.search(
+                    r"[⋯…]{2,}|[.·]{3,}|[(（]\s*\d{1,4}\s*[)）]"
+                    r"|\d{1,4}\s*$", _b))
+                if not (_t_only or _entry):
+                    break
+                _zk += 1
+            if _zk - _i - 1 >= 2:
+                toc_zone_end = _zk
+                break
             while _j < len(blocks):
                 if len(blocks[_j].strip()) > 45 or _head_sig(_j):
                     break
@@ -328,6 +378,38 @@ def split_chapters(blocks, titles, notes_head, search_from, pre_scan=True, prof=
                 if _match_block(blocks[_i], _t, _bare, prof,
                                 blocks[_i + 1] if _i + 1 < len(blocks) else ""):
                     _cands.append((_i, _t))
+        # v1.12b 插句残块三证据闸（候选收集后统一过滤；实证残块无连字符
+        # 签名，真正签名 = 紧邻重复题 + 小写续句）：
+        # (a) 块整块等值于题；(b) 后块首行小写或 "(" 起（句中延续）；
+        # (c) 同题在紧邻 3 块内另有候选且其后块大写起（真章题在旁）。
+        # 三证据齐才丢弃并 WARN；无紧邻重复即保守保留，真章题永不误伤。
+        _nt = {_norm(_t).rstrip('.') for _t in titles}
+        _kept = []
+        for (_i, _t) in _cands:
+            _bls = [l for l in blocks[_i].splitlines() if l.strip()]
+            _ok_a = bool(_bls) and all(
+                _norm(l).rstrip('.') in _nt for l in _bls)
+            _nl = (next((l for l in blocks[_i + 1].splitlines()
+                         if l.strip()), "").strip()
+                   if _i + 1 < len(blocks) else "")
+            _ok_b = bool(re.match(r"^[a-z(]", _nl))
+            _ok_c = False
+            if _ok_a and _ok_b:
+                for _j, _t2 in _cands:
+                    if _t2 != _t or not 0 < _j - _i <= 3:
+                        continue
+                    _nl2 = (next((l for l in blocks[_j + 1].splitlines()
+                                  if l.strip()), "").strip()
+                            if _j + 1 < len(blocks) else "")
+                    if _nl2 and re.match(r"^[A-Z\u4e00-\u9fff]", _nl2):
+                        _ok_c = True
+                        break
+            if _ok_a and _ok_b and _ok_c:
+                print(f"[EPUB] WARN 插句残块三证据命中，丢弃切点："
+                      f"块{_i} 题「{_t[:18]}」")
+                continue
+            _kept.append((_i, _t))
+        _cands = _kept
         _seen_blk = set()
         for _i, _t in sorted(_cands, key=lambda x: x[0]):
             if _i in _seen_blk:
@@ -440,6 +522,15 @@ def split_chapters(blocks, titles, notes_head, search_from, pre_scan=True, prof=
             inline.sort(key=lambda x: x[0] if x[0] is not None else 999)
             notes = notes + inline
             body = body2
+        # v1.10c 注段显示序归一（无条件：v1.10b 在 if inline 内，中文书 inline
+        # 常为空致不生效）：注列表按号稳定升序、无编号排末，修"节注升序+他源
+        # 注原号尾追"的显示乱序（第三方日志 #29-31 实证 ch4/10/18
+        # [1,2,3,8,9,10,4,5,7,6]）。重号（错挂族）时不定义，保持原序并提示。
+        _nn = [n for n, _ in notes if n is not None]
+        if len(set(_nn)) == len(_nn):
+            notes = sorted(notes, key=lambda x: (x[0] is None, x[0] if x[0] is not None else 0))
+        elif _nn:
+            print(f"  [提示] 章 [{t[:20]}] 注号重复，注释保持原序", file=sys.stderr)
         out.append((t, body, notes))
     return front, out
 

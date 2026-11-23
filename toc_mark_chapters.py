@@ -426,10 +426,12 @@ def _merge_wrapped_toc_lines(lines, prof):
         i += 1
     return out
 
-def extract_titles_auto(pages, toc_start, toc_end, prof):
+def extract_titles_auto(pages, toc_start, toc_end, prof,
+                        _filter=None, _fctx=None):
     """从目录区提取章标题：条目行取「条目」部分；无页码的干净短行是篇名。
     判定标准全部来自语言档案 prof（zh 默认与旧硬编码逐条等价）。"""
     titles, seen = [], set()
+    _filter_warned = False
     def add(t):
         n = normalize(t)
         if n and n not in seen:
@@ -455,10 +457,52 @@ def extract_titles_auto(pages, toc_start, toc_end, prof):
                    and any(re.fullmatch(r"[0-9０-９]{1,4}", _l) for _l in _ne)
                    and all(len(normalize(_l)) <= 16 for _l in _ne
                            if not re.fullmatch(r"[0-9０-９]{1,4}", _l)))
-        for l in _merge_wrapped_toc_lines(pages[pi], prof):
+        # v0.10j：OCR 把多条目录条目合并进一行（"第7章…375第8章…434"、
+        # "第8章…英汉术语对照表 522参考文献 540"，《认知语义学》实证）时，
+        # 旧逻辑只取行首锚，后续条目连同自己的尾页码全丢（侧车缺条、
+        # EPUB 章并入邻章）。预拆分：行内出现 >=2 个条目锚（章锚 + 常见
+        # 中文书后件标题词）时按锚切分为虚拟行，各自保留尾页码，逐行走
+        # 原入口匹配。单锚行与无锚行原样通过；非中文书不含这些锚，
+        # 不触发，零影响。
+        _anch = sorted(
+            [r"第\s*\d{1,2}\s*章", r"英汉术语对照表", r"术语对照表",
+             r"参考文献", r"索引", r"附录", r"后记"],
+            key=len, reverse=True)
+        _anch_re = re.compile("|".join(_anch))
+        _exp = []
+        for _l in _merge_wrapped_toc_lines(pages[pi], prof):
+            # v0.10j.1：须含 >=1 个章锚且总锚 >=2 才拆——后件标题词锚
+            # （参考文献/索引/附录/后记/术语对照表）单独出现不触发，
+            # 防文选类篇目行被切碎致目录页密度校验翻转（sidecar [0]
+            # 实证：守卫退启发式扫、诗行省略号击败第三档、65 章题被吞）
+            if (len(re.findall(r"第\s*\d{1,2}\s*章", _l)) >= 1
+                    and len(_anch_re.findall(_l)) >= 2):
+                _pts = re.split(
+                    "(?=" + "|".join(f"(?:{a})" for a in _anch) + ")", _l)
+                _exp.extend(p for p in _pts if p.strip())
+            else:
+                _exp.append(_l)
+        for l in _exp:
             s = l.strip()
             if not s:
                 continue
+            # v0.10k 个案插件钩子（能力 toc_repair）：过滤器异常回退默认
+            # 行为并 WARN 一次；"skip"=跳过且不计熔断（文选条目修根）。
+            if _filter is not None:
+                try:
+                    _v = _filter(l, _fctx)
+                except Exception as _e:
+                    _v = None
+                    if not _filter_warned:
+                        _filter_warned = True
+                        print(f"[TOC] WARN 插件过滤器异常（已回退默认）: {_e}")
+                if _v == "skip":
+                    nonmatch = 0
+                    continue
+                if _v == "title":
+                    add(s)
+                    nonmatch = 0
+                    continue
             if not started:
                 if _heading_hit(normalize(s), prof["_headings"]):
                     started = True
@@ -802,7 +846,7 @@ def find_chapters(pages, titles, threshold=0.8, search_from=0, exclude_pages=Non
 
 
 
-__VERSION__ = "v0.10i 1118-tocpurge"
+__VERSION__ = "v0.10k-plugin1122"
 
 
 def main():
@@ -826,6 +870,10 @@ def main():
                     help="强制使用档案中某种语言（如 de/en），跳过语言自动判定")
     ap.add_argument("--marker", default="<<<CHAPTER>>>",
                     help="注入的标记前缀（默认 <<<CHAPTER>>>）")
+    ap.add_argument("--filter", metavar="路径",
+                    help="个案插件过滤器 filter.py（batch 注入，勿手调）")
+    ap.add_argument("--filter-params", default="{}",
+                    help="书级参数块 JSON（plugins.json books.<stem>）")
     ap.add_argument("--log-level", default="INFO",
                     choices=["DEBUG", "INFO", "WARN", "ERROR"],
                     help="日志级别：WARN=只看异常, INFO=结果+异常(默认), DEBUG=逐调用全量")
@@ -909,7 +957,33 @@ def main():
                   f"或临时用 --lang 代码 强制语言 / --toc-file 标题列表 / --toc-pages N。",
                   file=sys.stderr)
             sys.exit(1)
-        titles = extract_titles_auto(pages, region[0], region[1], profiles[region[2]])
+        # v0.10k 个案插件加载：importlib 载入 filter.py，校验契约函数，
+        # 异常/缺函数 → WARN 并按无插件继续（插件是增强不是闸门）。
+        _filter = None
+        _fctx = None
+        if getattr(args, "filter", None):
+            try:
+                import importlib.util as _ilu
+                _spec = _ilu.spec_from_file_location(
+                    "_book_filter", args.filter)
+                _mod = _ilu.module_from_spec(_spec)
+                _spec.loader.exec_module(_mod)
+                _fn = getattr(_mod, "on_toc_entry_line", None)
+                if not callable(_fn):
+                    raise AttributeError("缺 on_toc_entry_line 契约函数")
+                import json as _json
+                _filter = _fn
+                _fctx = {"stem": os.path.splitext(
+                             os.path.basename(args.input))[0],
+                         "params": _json.loads(args.filter_params or "{}"),
+                         "prof": profiles[region[2]]}
+                print(f"[TOC] 插件过滤器已加载: {args.filter}")
+            except Exception as _e:
+                print(f"[TOC] WARN 插件过滤器加载失败（按无插件继续）: {_e}")
+                _filter = None
+        titles = extract_titles_auto(pages, region[0], region[1],
+                                     profiles[region[2]],
+                                     _filter=_filter, _fctx=_fctx)
         # v0.10c 权威标题列表落盘：make_epub 不再自提（判定单点），
         # 经 renumber 转写到其输出旁后优先消费
         try:

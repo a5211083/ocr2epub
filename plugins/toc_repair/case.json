@@ -1,0 +1,13 @@
+{
+ "hook_api": 1,
+ "capability": "toc_repair",
+ "lang_hint": "zh",
+ "form": "目录修复能力：按参数块启用的条目形态修补",
+ "note": "第20案后续：文选目录条目『题名⋯⋯(页码)』正则不收→计 nonmatch→三作连熔于第72题→sidecar 缺65题。首个参数化分支 paren_entry_skip。",
+ "defaults": {
+  "paren_entry_skip": false
+ },
+ "params_doc": {
+  "paren_entry_skip": "true 时，目录行呈『题名+点线+括号页码』即跳过：不提为章节题、不计 nonmatch 熔断（选本体目录：章节题=作者/类目行，条目=作品）"
+ }
+}

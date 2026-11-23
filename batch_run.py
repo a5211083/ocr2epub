@@ -10,7 +10,7 @@
 - 单本失败打印原因并继续，结尾汇总成败清单（不再整批中断）；
 - 输出 <书名>.marked.txt、<书名>.clean.txt、成品 <书名>.epub。
 """
-import glob, locale, os, subprocess, sys
+import glob, json, locale, os, subprocess, sys
 
 # Windows GBK 控制台打印 UTF-8 输出会乱码，对齐到系统首选编码
 try:
@@ -51,6 +51,42 @@ for f in sorted(glob.glob(os.path.join(src, "*.txt"))):
             if "=" in _l and not _l.startswith("#"):
                 _k, _v = _l.split("=", 1)
                 _meta[_k.strip()] = _v.strip()
+    # v1.13 个案插件加载（能力键控）：batch 是插件唯一加载点。
+    # plugins/<capability>/ = 契约+实现（DLC 单元，可拆装卸载）；
+    # plugins.json = 能力开关 + books.<stem> 参数块（键缺失=启用，
+    # 默认加载语义）。书级差异全部参数化：复用=加参数块，能力盲区=
+    # 扩 filter.py 的参数化分支。仅注入 toc 阶段；组件不直接读插件目录。
+    _plugin_filter = ""
+    _plugin_params = "{}"
+    _pdir = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "plugins")
+    _swp = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "plugins.json")
+    if os.path.isdir(_pdir):
+        _sw = {}
+        if os.path.exists(_swp):
+            try:
+                _sw = json.load(open(_swp, encoding="utf-8"))
+            except Exception:
+                print("[batch] WARN plugins.json 解析失败，按空板继续")
+        for _cap in sorted(os.listdir(_pdir)):
+            _cdir = os.path.join(_pdir, _cap)
+            if not os.path.isdir(_cdir) or _cap.startswith("_"):
+                continue
+            _blk = _sw.get(_cap, {})
+            if not _blk.get("enabled", True):
+                continue
+            _prm = _blk.get("books", {}).get(stem)
+            if _prm is None:
+                continue
+            _fp = os.path.join(_cdir, "filter.py")
+            if not os.path.exists(_fp):
+                print(f"[batch] WARN 插件 {_cap} 无 filter.py，跳过")
+                continue
+            _plugin_filter = _fp
+            _plugin_params = json.dumps(_prm, ensure_ascii=False)
+            break
+
     marked = os.path.join(dst, name + ".marked.txt")
     prepped = os.path.join(dst, name + ".prepped.txt")
     clean = os.path.join(dst, stem + ".clean.txt")
@@ -62,6 +98,9 @@ for f in sorted(glob.glob(os.path.join(src, "*.txt"))):
         cmd1 = [os.path.join(here, "toc_mark_chapters.py"), f, "-o", marked]
         if os.path.exists(titles):
             cmd1 += ["--toc-file", titles]
+        if _plugin_filter:
+            cmd1 += ["--filter", _plugin_filter,
+                     "--filter-params", _plugin_params]
         steps.append(("toc", cmd1))
         cur = marked
         _head = open(f, encoding="utf-8").read()

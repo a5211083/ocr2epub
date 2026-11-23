@@ -18,6 +18,9 @@ def norm(t):
 def strip_marks(t):
     t = re.sub(r"[\u2460-\u2473]", "", t)   # ①-⑳
     t = re.sub(r"\[\d+\]", "", t)
+    # v1.4b 选评体方括号标签（[全作梗概]等作品配置标签）非页码，剥除防
+    # 断句（文选书实证：题+标签+开篇句被标签断成 0 覆盖假阳性）
+    t = re.sub(r"\[(全作梗概|解题|梗概)\]", "", t)
     return t
 
 def header_candidates(lines):
@@ -27,7 +30,10 @@ def header_candidates(lines):
     for l in lines:
         s = re.sub(r"^\d{1,3}\s*", "", l.strip())
         s = re.sub(r"\s*\d{1,3}$", "", s)
-        if 2 <= len(s) <= 20:
+        # v1.4 纯标点行（省略号"……"、点线"⋯"等，对话体书高频）不得作页眉
+        # 候选——否则行内剥离会把正文省略号整体吃掉（文选书 32 句 0 覆盖
+        # 假阳性实证）
+        if 2 <= len(s) <= 20 and re.search(r"[0-9A-Za-z\u4e00-\u9fff]", s):
             c[s] += 1
     return {s for s, n in c.items() if n >= 8}
 
@@ -46,7 +52,10 @@ def main():
         _skips = [l.split("#", 1)[0].strip() for l in open(_skp, encoding="utf-8") if l.split("#", 1)[0].strip()]
     hdrs = header_candidates(src.splitlines())
     # 页眉置空须行锚定：全局子串替换会把正文中含页眉文的串（书名副题）掏空
-    src = "\n".join("" if l.strip() in hdrs else l for l in src.splitlines())
+    # v1.4c 行边缘游离"·"两侧同剥（点线页码邻行残留，文选书实证）——renumber
+    # v0.9n32b 已剥除成品侧，gate 的源侧须同剥才对齐，否则跨页码行的句子
+    # 两侧差"··"全数假阳性
+    src = "\n".join("" if l.strip() in hdrs else l.strip().strip("·") for l in src.splitlines())
     # 行内页眉黏连也要剥（"发‖十、章题‖展"），但《》内的副题保护
     for _h in sorted(hdrs, key=len, reverse=True):
         src = re.sub(r"(?<![《〈])" + re.escape(_h), "", src)

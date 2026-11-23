@@ -531,6 +531,7 @@ def _remove_headers(pages, headers, pagenum, top_n):
         # v0.9g：页首前 top_n 与页尾后 top_n 的非空行都算页眉区，页底页眉块在此删除
         edge = set(ne_idx[:top_n]) | set(ne_idx[-top_n:])
         keep = []
+        _dot_next = False
         for i, line in enumerate(pg.body_lines):
             if i in edge:
                 _nh = normalize_header(line)
@@ -555,6 +556,27 @@ def _remove_headers(pages, headers, pagenum, top_n):
                 removed += 1
                 _log("INFO", "STG4", f"印刷签名删除：第{pg.idx+1}页 {line.strip()[:24]!r}")
                 continue
+            # v0.9n32 点线页码形态（规范 #13，文选书 547 处实证）：独立行
+            # ^·\d{1,3}·$ / ^·[罗马数字]+·$（含 TOC 区罗马变体）→ 删除。
+            # 点线包裹数字无正文合法形态，误伤近零；与印刷签名同站点。
+            if re.fullmatch(r"·\d{1,3}·|·[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]+·", line.strip()):
+                removed += 1
+                _log("INFO", "STG4", f"点线页码删除：第{pg.idx+1}页 {line.strip()[:24]!r}")
+                # v0.9n32c 邻行游离点（上下文门控，仅点线页码的直接邻行）：
+                # "我从来没有生活·‖·152·‖·在方言区中"实证。全行边缘剥除会误伤
+                # 内容（"·北京·"出版地装饰符），故必须带邻行证据。
+                if keep and keep[-1].strip().startswith("·") or (keep and keep[-1].strip().endswith("·")):
+                    keep[-1] = keep[-1].strip().strip("·")
+                _dot_next = True
+                continue
+            if _dot_next:
+                _dot_next = False
+                _st = line.strip()
+                if _st.startswith("·") or _st.endswith("·"):
+                    line = _st.strip("·")
+                    if not line:
+                        removed += 1
+                        continue
             keep.append(line)
         pg.lines = keep
         pg.body_lines = keep   # v0.9c 审计#3: 输出读的是 body_lines，必须同步
@@ -1586,6 +1608,19 @@ def _generate_output(chapters, renumber, notes_title, page_join, reflow=True,
                         placed.discard(key)   # v0.9n13: 防同注既内联又章末双现
                         rest.append(nt)
                 tail = rest + tail
+                # v0.9n31 章末注按绑定号升序排放（第三方补修日志 #29-31 实证
+                # ch4/10/18 乱序 [1,2,3,8,9,10,4,5,7,6]——排放沿提取页序）。
+                # 机械排序；章内绑定号有重复（错挂族）时无定义，不动并 WARN。
+                _tnums = [nt.num for nt in tail]
+                if _tnums:
+                    _nonnull = [n for n in _tnums if n is not None]
+                    if len(set(_nonnull)) == len(_nonnull):
+                        # None（无编号/符号注）排最后，同键保持提取序（稳定排序）
+                        tail = sorted(tail, key=lambda _nt: (_nt.num is None, _nt.num or 0))
+                    else:
+                        _dup = sorted({n for n in _nonnull if _tnums.count(n) > 1})
+                        _log("WARN", "GEN ",
+                             f"章{ch.title and str(ch.title)[:12]!r} 注号重复{_dup}，保持页序")
                 _log("INFO", "GEN ", f"章{ch.title and str(ch.title)[:12]!r} 内联{len(placed)} 尾部{len(tail)}")
             if not inline:
                 lines = []
@@ -1626,7 +1661,58 @@ COPY_KEYWORDS = ("图书在版编目", "CIP", "核字", "版权所有", "ISBN", 
 
 @_traced
 
-def _detect_stat_headers(pages, top_n, toc_pages, first_content_idx):
+def _chapter_heading_hits(pages, starts):
+    """v0.9n33: 定位 _detect_chapters 判定的章首标题行，供 SHDR 同形豁免。
+    交替式章题页眉书（奇数页页眉=章题，《认知语义学》实证）：真章题与运行
+    页眉逐字同形，SHDR 位置闸须把章首命中排除在违约统计与删除集之外，
+    否则整形态拒判（页眉全留，门被残留页眉打碎）或真章题被误删。
+    判定单点不破：章界判定仍归 _detect_chapters，本函数只消费其结果。"""
+    hits = set()
+    for pi, title in starts or []:
+        if pi >= len(pages):
+            continue
+        t = re.sub(r"<<<[^>]*>>>", "", title or "")
+        t = re.sub(r"^\s*[\d.．]+\s*|\s*[\d.．]+\s*$", "", t)
+        t = re.sub(r"\s+", "", t)
+        cand = []
+        for li, l in enumerate(pages[pi].lines[:6]):
+            n = re.sub(r"<<<[^>]*>>>", "", l)
+            n = re.sub(r"^\s*[\d.．]+\s*|\s*[\d.．]+\s*$", "", n)
+            n = re.sub(r"\s+", "", n)
+            if t and n and (t in n or n in t):
+                cand.append(li)
+        # 标记行优先（章题与运行页眉同页时的锚），无标记退化为首个命中
+        mk = [li for li in cand if "<<<" in pages[pi].lines[li]]
+        for li in (mk or cand[:1]):
+            hits.add((pi, li))
+    # 结构签名补强（v0.9n33.1）：真章题行 = 章题形态行 + 后随首节"N 引言"。
+    # 交替章题页眉书的章首页常无页码，标记锚可能不在真章题上（toc_mark
+    # 目录锚定问题，第14案敏感区不动）；此签名只消费 _detect_chapters 的
+    # 标题词干做形态比对，不新造章界判定。仅中文"第N章"形态触发，
+    # 英文书（Chapter N）走上方标记路径，不受影响。
+    titles = {re.sub(r"\s+", "", re.sub(r"<<<[^>]*>>>", "", t or ""))
+              for _, t in (starts or [])}
+    chap_re = re.compile(r"^第\s*[0-9一二三四五六七八九十]{1,3}\s*章")
+    intro_re = re.compile(r"^\s*\d{1,2}\s*引\s*言\s*$")
+    for pi, p in enumerate(pages):
+        ls = p.lines
+        for li, l in enumerate(ls):
+            if not chap_re.match(l.strip()):
+                continue
+            key = re.sub(r"\s+", "", l)
+            if titles and key not in titles and not any(
+                    key.startswith(t) or t.startswith(key) for t in titles):
+                continue
+            nxt = next((ls[j] for j in range(li + 1, len(ls))
+                        if ls[j].strip()), "")
+            if intro_re.match(nxt.strip()):
+                hits.add((pi, li))
+    return hits
+
+
+@_traced
+def _detect_stat_headers(pages, top_n, toc_pages, first_content_idx,
+                         chapter_hits=None):
     """v0.9n22 统计页眉行检测器：与页眉聚类/独立数字流/附着流三检测器独立运行，
     互不设门。处理三检测器的已知盲区——OCR 只保留部分页页眉时聚类覆盖率不足
     拒判、而裸眉行（无附着页码）又不匹配任何页码形态（《德国观念论的终结》
@@ -1662,10 +1748,14 @@ def _detect_stat_headers(pages, top_n, toc_pages, first_content_idx):
         if cnt < 3:
             break
         hs = hits[form]
-        off_edge = [(pi, li) for pi, li in hs if li not in edge.get(pi, set())]
+        # v0.9n33: 章首标题命中（真章题与运行页眉同形的书）既不计违约也不删
+        _ch = chapter_hits or set()
+        off_edge = [(pi, li) for pi, li in hs
+                    if li not in edge.get(pi, set()) and (pi, li) not in _ch]
         if not off_edge:
             safe = [(pi, li) for pi, li in hs
-                    if pi >= first_content_idx and pi not in toc_pages]
+                    if pi >= first_content_idx and pi not in toc_pages
+                    and (pi, li) not in _ch]
             if safe:
                 accepted.append((form, safe))
                 _log("INFO", "SHDR", f"统计页眉行确认：'{form[:24]}' 命中 {len(hs)} "
@@ -1737,7 +1827,7 @@ def _dbg_diff_deleted(before, pages):
         _log("INFO", "DIFF", "remove_headers 删行含圈码 0 行")
 
 
-__VERSION__ = "v0.9n30-sign1119"
+__VERSION__ = "v0.9n34-shdrchap1121"
 def main():
     ap = argparse.ArgumentParser(
         description="按标号处理：去页眉/页码 + 注释归集章末 + 跨页引用修复。\n"
@@ -2015,7 +2105,12 @@ def main():
         headers, pagenum = _detect_headers(pages, args.pages, args.threshold)
         # v0.9n22 统计页眉行检测器（独立，与三检测器互不设门）
         _first_content = starts[0][0] if starts else 10**9
-        _stat = _detect_stat_headers(pages, args.pages, toc_pages, _first_content)
+        # v0.9n33: 章首命中集合传给 SHDR，豁免与真章题同形的运行页眉
+        _ch_hits = _chapter_heading_hits(pages, starts)
+        if _ch_hits:
+            _log("INFO", "STG ", f"章首同形豁免 {len(_ch_hits)} 处（SHDR v0.9n33）")
+        _stat = _detect_stat_headers(pages, args.pages, toc_pages,
+                                     _first_content, _ch_hits)
 
         for _form, _dels in _stat:
             for _pi, _li in sorted(_dels, reverse=True):
@@ -2042,9 +2137,30 @@ def main():
                         _log("INFO", "STG4",
                              f"统计页眉删除：第{_pi+1}页行{_li} {_bl[:24]!r}")
                     else:
-                        _log("WARN", "STG4",
-                             f"统计页眉删除被闸拦下：第{_pi+1}页行{_li} 形态不匹配"
-                             f"（{_bl[:24]!r} vs {_form[:24]!r}）")
+                        # v0.9n34：落实 v0.9n28 注释声明的做法——注释区抽取
+                        # 使统计侧 lines（含注行）与执行侧 body_lines 索引错位，
+                        # 按形态在执行侧内容定位同源行再删（认知语义学书实证
+                        # 173 处闸拦残留）。两处列表分别定位、各自留痕；
+                        # 内容闸不变：定位不到就拦下，绝不索引裸删。
+                        _hit = next((k for k, l in enumerate(_pg.body_lines)
+                                     if _cert_hit_forms(normalize_header(l),
+                                                        {_form})), None)
+                        if _hit is not None:
+                            _bl2 = _pg.body_lines[_hit].strip()
+                            del _pg.body_lines[_hit]
+                            _hit_ln = next(
+                                (k for k, l in enumerate(_pg.lines)
+                                 if _cert_hit_forms(normalize_header(l),
+                                                    {_form})), None)
+                            if _hit_ln is not None:
+                                del _pg.lines[_hit_ln]
+                            _log("INFO", "STG4",
+                                 f"统计页眉删除（内容定位 v0.9n34）："
+                                 f"第{_pi+1}页行{_hit} {_bl2[:24]!r}")
+                        else:
+                            _log("WARN", "STG4",
+                                 f"统计页眉删除被闸拦下：第{_pi+1}页行{_li} "
+                                 f"形态不匹配（{_bl[:24]!r} vs {_form[:24]!r}）")
         if pagenum is None:
             pagenum = _detect_pagenum_relaxed(pages, args.pages)
             if pagenum:
