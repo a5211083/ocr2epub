@@ -24,7 +24,7 @@ import zipfile
 from datetime import datetime, timezone
 from xml.etree import ElementTree as ET
 
-__VERSION__ = "v1.12b-stubguard1122"
+__VERSION__ = "v1.13j-renderdedup1127"
 
 # Windows GBK 控制台防护：不可编码字符按替换符输出，不抛 UnicodeEncodeError
 try:
@@ -143,6 +143,10 @@ def is_heading(text, prof):
     s = text.strip()
     if prof["heading_starts"] and s.startswith(tuple(prof["heading_starts"])):
         return True
+    # v1.12c：档案键 heading_reject_regex——页眉（目录词+罗马页码尾）、整行全大写
+    # 广告行等否决为标题（Abel 德文书实证，2026-11-22）
+    if prof.get("heading_reject_regex") and re.search(prof["heading_reject_regex"], s):
+        return False
     if (len(s) <= prof["heading_max_len"]
             and (not prof["heading_needs_cjk"] or CJK_RE.search(s))
             and not any(p in s for p in prof["heading_punct"])
@@ -255,7 +259,7 @@ def extract_titles(blocks, prof):
 
 
 def split_chapters(blocks, titles, notes_head, search_from, pre_scan=True, prof=None,
-                   pp_mode=False):
+                   pp_mode=False, _title_pages=None):
     """在目录区之后按标题精确切分。返回 (front_blocks, [chapter])，
     chapter = (title, [正文段落], [(num, text)])；正文段落不含注释块。"""
     chapters = []
@@ -339,6 +343,11 @@ def split_chapters(blocks, titles, notes_head, search_from, pre_scan=True, prof=
             break
     else:
         toc_zone_start = 10**9
+    # v1.12d 块内切分（F5）已回滚（v1.12e）：renumber 阶段会删真章题行并
+    # 插页切分，clean 块结构与源页结构不同，make_epub 按源页假设做块内
+    # 切分会把节题/开篇段变成单行残块被 v1.12b 残块闸丢弃（Abel 案
+    # 2026-11-23 内容丢失实证）。真修复在 renumber 章题豁免，勿在此处
+    # 复活 F5。
     # 篇名页：目录与第一个目录标题正文起点之间的独立短行（目录未列篇名，
     # 如「德国古典美学」单独占一页的书，篇名不出现在目录条目里）。
     # 上限 15 个：找不到目录标题时防止把全书短行当篇名。
@@ -409,7 +418,46 @@ def split_chapters(blocks, titles, notes_head, search_from, pre_scan=True, prof=
                       f"块{_i} 题「{_t[:18]}」")
                 continue
             _kept.append((_i, _t))
+        # v1.13i-tocpage1127（T3-4，第 23 案定稿）：TOC 页码切点裁定（T1-4）。
+        # v1.12g/h 启发式碎裂闸退役（D1，已证伪，不得复活）。书级
+        # title_pages 表存在时：单命中题供 (页,块) 线性标定，多命中题只认
+        # 与拟合位置最近的一处，余弃+WARN。无表书名全逻辑 no-op（零扰动）。
         _cands = _kept
+        if _title_pages:
+            _tp_map = {}
+            for _t0, _p0 in _title_pages:
+                _tp_map.setdefault(re.sub(r"\s+", "", _t0).rstrip("."), []).append(_p0)
+            _cbt = {}
+            for (_i, _t) in _cands:
+                _cbt.setdefault(_t, []).append(_i)
+            _single = [(_tp_map[re.sub(r"\s+", "", _t).rstrip(".")][0], _ps[0])
+                       for _t, _ps in _cbt.items()
+                       if len(_ps) == 1
+                       and re.sub(r"\s+", "", _t).rstrip(".") in _tp_map]
+            if len(_single) >= 2:
+                _n = len(_single)
+                _mx = sum(p for p, _ in _single) / _n
+                _my = sum(b for _, b in _single) / _n
+                _a = sum((p - _mx) * (b - _my) for p, b in _single) / max(
+                    sum((p - _mx) ** 2 for p, _ in _single), 1e-9)
+                _b = _my - _a * _mx
+                print(f"[EPUB] TOC 页码标定 block={_a:.2f}*page+{_b:.1f}（{_n} 单命中题）")
+                _sel = []
+                for (_i, _t) in _cands:
+                    _k = re.sub(r"\s+", "", _t).rstrip(".")
+                    if _k not in _tp_map:
+                        _sel.append((_i, _t)); continue
+                    _ps = _cbt[_t]
+                    if len(_ps) == 1:
+                        _sel.append((_i, _t)); continue
+                    _best = min(_ps, key=lambda x: abs(x - (_a * _tp_map[_k][0] + _b)))
+                    if _i == _best:
+                        _sel.append((_i, _t))
+                    else:
+                        print(f"[EPUB] WARN TOC 页码裁定弃点：块{_i} 题「{_t[:18]}」取块{_best}")
+                _cands = _sel
+            else:
+                print("[EPUB] WARN 单命中标定题不足 2，TOC 页码裁定未启用（维持原切点）")
         _seen_blk = set()
         for _i, _t in sorted(_cands, key=lambda x: x[0]):
             if _i in _seen_blk:
@@ -580,6 +628,12 @@ def chapter_xhtml(title, body, notes, notes_head, prof):
              '<link rel="stylesheet" type="text/css" href="style.css"/></head>'
              '<body>' % esc(title),
              "<h1>%s</h1>" % esc(title)]
+    # v1.13j-renderdedup1127（T3-29）：章渲染题头去重——内容首行已与章题等值
+    # （renumber 标记还原重建的题行）则不另加 <h1>，消除相邻双写（第三级门
+    # "页眉重复"真身；零内容触碰，h1 让位于内容自带题行）。
+    _first0 = next((p for p in body if p.strip()), "")
+    if re.sub(r"\s+", "", _first0).rstrip(".").lower() == re.sub(r"\s+", "", title).rstrip(".").lower():
+        parts.pop()
     for p in body:
         if is_heading(p, prof):
             parts.append("<h2>%s</h2>" % lk.link(esc(p)))
@@ -588,6 +642,7 @@ def chapter_xhtml(title, body, notes, notes_head, prof):
     if notes:
         parts.append('<section class="notes" epub:type="endnotes"><h2>%s</h2>'
                      % esc(notes_head))
+        _fn_seen = set()
         for num, text in notes:
             if num is None:
                 parts.append('<p class="note">%s</p>' % esc(text))
@@ -595,8 +650,19 @@ def chapter_xhtml(title, body, notes, notes_head, prof):
             back = lk.first_ref.get(num)
             mk = ('<a href="#%s" class="noteref">%s</a>' % (back, marker_char(num))
                   if back else marker_char(num))
-            parts.append('<p class="note" id="fn%d">%s %s</p>'
-                         % (num, mk, lk.link(esc(text)) if False else esc(text)))
+            # v1.12f-fndedup1124：章内同号脚注的锚去重（german/eko/fascism
+            # 既存 dup fn 现形案，v1.5 审计首照）。第二次起的同号锚加 -k 后缀，
+            # 文档良构；指向同号锚的正文引用仍取首个（同号歧义为上游编号问题，
+            # 真正消除须 renumber 侧章内编号唯一化，另案）。
+            _nid = "fn%d" % num
+            if _nid in _fn_seen:
+                _k = 2
+                while "fn%d-%d" % (num, _k) in _fn_seen:
+                    _k += 1
+                _nid = "fn%d-%d" % (num, _k)
+            _fn_seen.add(_nid)
+            parts.append('<p class="note" id="%s">%s %s</p>'
+                         % (_nid, mk, lk.link(esc(text)) if False else esc(text)))
         parts.append("</section>")
     parts.append("</body></html>")
     return "\n".join(parts)
@@ -736,6 +802,8 @@ def main():
                     help="其他贡献者（如译者，写入 dc:contributor opf:role=trl）")
     ap.add_argument("--front-title", default=None,
                     help="目录前内容的章节名（默认取语言档案 front_title；档案为空则用书名）")
+    ap.add_argument("--filter-params", default="{}",
+                    help="书级参数块 JSON（batch 注入；含 title_pages 时启用 TOC 页码切点裁定）")
     ap.add_argument("--notes-title", default=None,
                     help="章末注释块标题（默认取语言档案 notes_title；显式传入则覆盖档案）")
     ap.add_argument("--lang", metavar="代码", default=None,
@@ -804,9 +872,18 @@ def main():
         print(f"目录提取章节标题 {len(titles)} 条")
 
     notes_head = args.notes_title or prof["notes_title"]
+    # v1.13i：书级 title_pages 表（TOC 页码切点裁定，T1-4；无表=None 全 no-op）
+    import json as _json
+    _tp = (_json.loads(args.filter_params).get("title_pages")
+           if getattr(args, "filter_params", None) else None)
+    if _tp:
+        # v1.13i：表为权威题名录（T1-4 数据单点）——侧车题名录可能含提取
+        # 噪声（粘作者/漏收），表在则以表换题，保证表-题键对齐。
+        titles = [x[0] for x in _tp]
     front, chapters = split_chapters(blocks, titles, notes_head,
                                      search_from, pre_scan=not from_sidecar,
-                                     prof=prof, pp_mode=_pp_mode)
+                                     prof=prof, pp_mode=_pp_mode,
+                                     _title_pages=_tp)
     if not chapters:
         print("正文中未定位到任何章节", file=sys.stderr)
         sys.exit(1)

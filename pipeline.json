@@ -1,0 +1,138 @@
+{
+ "toc_sidecar.author_suffix_words": {
+  "default": [
+   3,
+   2
+  ],
+  "value": [
+   3,
+   2
+  ],
+  "desc": "侧车作者段剥取：候选词数序（T1-5 注册，v0.10y 起不再写死）",
+  "enabled": true
+ },
+ "toc_sidecar.author_seg_len": {
+  "default": [
+   5,
+   45
+  ],
+  "value": [
+   5,
+   45
+  ],
+  "desc": "侧车作者段长上下限",
+  "enabled": true
+ },
+ "toc_sidecar.min_title_len": {
+  "default": 8,
+  "value": 8,
+  "desc": "侧车题长下限（剥作者后）",
+  "enabled": true
+ },
+ "batch.watermark.word_gap_max": {
+  "default": 4,
+  "value": 4,
+  "desc": "水印规则：copyrig 与 materia[lz] 间词干残部最大长度（T1-5 注册）",
+  "enabled": true
+ },
+ "batch.watermark.tail_line_max": {
+  "default": 30,
+  "value": 30,
+  "desc": "水印规则：尾剥形态的行长上限（防长行误伤）",
+  "enabled": true
+ },
+ "toc_sidecar.non_chapter_prefixes": {
+  "default": [
+   "Part",
+   "Contents",
+   "Acknowledgments",
+   "Introduction",
+   "Copyrighted"
+  ],
+  "value": [
+   "Part",
+   "Contents",
+   "Acknowledgments",
+   "Introduction",
+   "Copyrighted"
+  ],
+  "desc": "侧车排除的目录节前缀（非章行）",
+  "enabled": true
+ },
+ "toc_sidecar.keep_prefixes": {
+  "default": [
+   "Further Reading"
+  ],
+  "value": [
+   "Further Reading"
+  ],
+  "desc": "侧车保留的目录节前缀（无作者无序号但为正文节的行，如阅读书目）",
+  "enabled": true
+ },
+ "renumber.nf_guard_max_lines": {
+  "default": 200,
+  "value": 200,
+  "desc": "无 \\f 输入拒跑行数阈（T0-5 护栏）",
+  "enabled": true
+ },
+ "conservation.cut_overlap_window": {
+  "default": 200,
+  "value": 200,
+  "desc": "碎裂检：档间交叠尾窗长",
+  "enabled": true
+ },
+ "conservation.max_title_occurrences_per_doc": {
+  "default": 1,
+  "value": 1,
+  "desc": "页眉重复检：档内题名出现上限（多词题名）",
+  "enabled": true
+ },
+ "conservation.folio_lines_per_doc_tolerance": {
+  "default": 0,
+  "value": 0,
+  "desc": "页码残留检：每档 folio 形态行容差",
+  "enabled": true
+ },
+ "conservation.cutpoint_gate_enforce": {
+  "default": 0,
+  "value": 0,
+  "desc": "切点三检执法开关：0=报告模式(存量伤在册)，1=计FAIL",
+  "enabled": true
+ },
+ "conservation.header_min_freq": {
+  "default": 8,
+  "value": 8,
+  "desc": "页眉候选观察名单频次阈（T1-5 写死迁移，v16）",
+  "enabled": true
+ },
+ "conservation.header_len_range": {
+  "default": [
+   2,
+   20
+  ],
+  "value": [
+   2,
+   20
+  ],
+  "desc": "候选归一化长度窗（v16）",
+  "enabled": true
+ },
+ "conservation.header_edge_digit_width": {
+  "default": [
+   1,
+   3
+  ],
+  "value": [
+   1,
+   3
+  ],
+  "desc": "页码胶合剥宽行首/行尾（v16）",
+  "enabled": true
+ },
+ "conservation.header_edge_band_lines": {
+  "default": 2,
+  "value": 2,
+  "desc": "边缘带行数（首/末各 N 非空行；回退双闸用）",
+  "enabled": true
+ }
+}

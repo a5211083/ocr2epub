@@ -1,9 +1,363 @@
 {
  "toc_repair": {
+  "_说明": "目录修复：个别书的目录错行/水印/起始行特判。给某书启用：在 books 下加该书源文件名的块并写参数，参数含义见 plugins/toc_repair/case.json。",
   "enabled": true,
   "books": {
    "wenxuan": {
     "paren_entry_skip": true
+   },
+   "analytic": {
+    "watermark_skip": true,
+    "watermark_strip": true,
+    "toc_entry_join": true,
+    "toc_start": "Contents",
+    "toc_end": "Index 513",
+    "known_authors": [
+     "Gottlob Frege",
+     "Bertrand Russell",
+     "P. F. Strawson",
+     "H. P. Grice",
+     "Donald Davidson",
+     "Saul Kripke",
+     "Hilary Putnam",
+     "Ludwig Wittgenstein",
+     "W. V. Quine",
+     "Max Black",
+     "G. E. Moore",
+     "Roderick Chisholm",
+     "Edmund Gettier",
+     "Carl G. Hempel",
+     "Nelson Goodman",
+     "D. M. Armstrong",
+     "Thomas Nagel",
+     "David Lewis",
+     "John Searle",
+     "Norman Malcolm",
+     "Bernard Williams",
+     "C. L. Stevenson",
+     "John Rawls",
+     "G. E. M. Anscombe",
+     "Philippa Foot",
+     "C. H. Langford",
+     "A. J. Ayer",
+     "Rudolf Carnap",
+     "J. L. Austin",
+     "Wilfrid Sellars"
+    ],
+    "title_pages": [
+     [
+      "On Sense and Reference",
+      7
+     ],
+     [
+      "Thought",
+      19
+     ],
+     [
+      "On Denoting",
+      32
+     ],
+     [
+      "On Referring",
+      41
+     ],
+     [
+      "Meaning",
+      55
+     ],
+     [
+      "Truth and Meaning",
+      61
+     ],
+     [
+      "Identity and Necessity",
+      72
+     ],
+     [
+      "Meaning and Reference",
+      90
+     ],
+     [
+      "Further reading in philosophy of language",
+      97
+     ],
+     [
+      "On the Relations of Universals and Particulars",
+      101
+     ],
+     [
+      "From the Tractatus Logico-Philosophicus",
+      112
+     ],
+     [
+      "Particular and General",
+      122
+     ],
+     [
+      "On What There Is",
+      135
+     ],
+     [
+      "The Identity of Indiscernibles",
+      144
+     ],
+     [
+      "Further reading in metaphysics",
+      151
+     ],
+     [
+      "Four Forms of Scepticism",
+      155
+     ],
+     [
+      "From On Certainty",
+      171
+     ],
+     [
+      "Knowledge by Acquaintance and Knowledge by Description",
+      185
+     ],
+     [
+      "The Problem of the Criterion",
+      190
+     ],
+     [
+      "Is Justified True Belief Knowledge?",
+      199
+     ],
+     [
+      "Laws and their Role in Scientific Explanation",
+      201
+     ],
+     [
+      "The New Riddle of Induction",
+      215
+     ],
+     [
+      "Epistemology Naturalized",
+      225
+     ],
+     [
+      "The Nature of Mind",
+      237
+     ],
+     [
+      "The Nature of Mental States",
+      245
+     ],
+     [
+      "Mental Events",
+      252
+     ],
+     [
+      "What Is It Like To Be a Bat?",
+      263
+     ],
+     [
+      "Mad Pain and Martian Pain",
+      271
+     ],
+     [
+      "Can Computers Think?",
+      277
+     ],
+     [
+      "The Conceivability of Mechanism",
+      287
+     ],
+     [
+      "Freedom and Resentment",
+      301
+     ],
+     [
+      "Human Freedom and the Self",
+      315
+     ],
+     [
+      "The Self and the Future",
+      322
+     ],
+     [
+      "Actions, Reasons, and Causes",
+      332
+     ],
+     [
+      "Further reading in freedom and personal identity",
+      342
+     ],
+     [
+      "The Subject-matter of Ethics",
+      345
+     ],
+     [
+      "The Emotive Meaning of Ethical Terms",
+      355
+     ],
+     [
+      "Justice as Fairness",
+      365
+     ],
+     [
+      "Modern Moral Philosophy",
+      381
+     ],
+     [
+      "Morality as a System of Hypothetical Imperatives",
+      393
+     ],
+     [
+      "Further reading in ethics",
+      399
+     ],
+     [
+      "The Notion of Analysis in Moore's Philosophy",
+      403
+     ],
+     [
+      "Reply to Langford",
+      414
+     ],
+     [
+      "The Elimination of Metaphysics",
+      418
+     ],
+     [
+      "Empiricism, Semantics, and Ontology",
+      425
+     ],
+     [
+      "A Plea for Excuses",
+      436
+     ],
+     [
+      "Two Dogmas of Empiricism",
+      450
+     ],
+     [
+      "Philosophy and the Scientific Image of Man",
+      473
+     ],
+     [
+      "From The Blue and Brown Books",
+      497
+     ]
+    ]
+   },
+   "saintsbury": {
+    "title_pages": [
+     [
+      "CHAPTER I",
+      3
+     ],
+     [
+      "CHAPTER II",
+      19
+     ],
+     [
+      "CHAPTER III",
+      69
+     ],
+     [
+      "CHAPTER IV",
+      109
+     ],
+     [
+      "CHAPTER V",
+      144
+     ],
+     [
+      "INTERCHAPTER IV",
+      211
+     ],
+     [
+      "CHAPTER I",
+      240
+     ],
+     [
+      "CHAPTER II",
+      323
+     ],
+     [
+      "CHAPTER III",
+      352
+     ],
+     [
+      "CHAPTER IV",
+      365
+     ],
+     [
+      "INTERCHAPTER V",
+      407
+     ],
+     [
+      "CHAPTER I",
+      426
+     ],
+     [
+      "INTERCHAPTER VI",
+      559
+     ]
+    ]
+   }
+  }
+ },
+ "roman_page": {
+  "_说明": "罗马页码尾剥离（同形态不同书需求相反的形态，见第 22 案）。启用：books.<源文件名>.strip_counting=true（现仅 Abel 用）。",
+  "enabled": true,
+  "books": {
+   "abel_nietzsche": {
+    "strip_counting": true
+   }
+  }
+ },
+ "bare_folio": {
+  "_说明": "裸页码行删除：只删排成递增序列的独立数字行（如每页一个页码），书目年份/页码不呈序列故安全。启用：books.<源文件名>.bare_folio_stream=true（现仅法西斯书用）。",
+  "enabled": true,
+  "books": {
+   "fascism": {
+    "bare_folio_stream": true
+   }
+  }
+ },
+ "weak_anchor": {
+  "_说明": "页底弱锚注区放行：无页眉书的 paren 注区改以页尾带位置证识别（三证放行、WARN 留痕）。启用：books.<源文件名>.weak_anchor_zone=true（现仅 eko 用）。",
+  "enabled": true,
+  "books": {
+   "eko": {
+    "weak_anchor_zone": true
+   }
+  }
+ },
+ "author_head": {
+  "_说明": "页首作者名 running head 删除（多人论文集扫描残留）：H1 独立行+H2 胶着前缀，前言豁免（首个章题前不删）。启用：books.<源文件名>.author_head=true（现仅 analytic）。",
+  "enabled": true,
+  "books": {
+   "analytic": {
+    "author_head": true
+   }
+  }
+ },
+ "paper_serial": {
+  "_说明": "篇目印刷序号行删除（章题段紧邻前裸 1-2 位段+全书序号递增双证）。启用：books.<源文件名>.paper_serial=true（现仅 analytic）。",
+  "enabled": true,
+  "books": {
+   "analytic": {
+    "paper_serial": true
+   }
+  }
+ },
+ "folio_residue": {
+  "_说明": "存量页码伤清除（阈下补闸，主判定仍是页码结构链）：R1 删页末/章题前裸页码行，R2 剥同核重复词行尾页码，WARN 留痕。启用：books.<源文件名>.folio_residue=true（现仅 saintsbury/lacan/eko 用）。",
+  "enabled": true,
+  "books": {
+   "saintsbury": {
+    "folio_residue": true
+   },
+   "lacan": {
+    "folio_residue": true
+   },
+   "eko": {
+    "folio_residue": true
    }
   }
  }

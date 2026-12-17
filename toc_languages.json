@@ -109,11 +109,13 @@
   "heading_max_len": 40,
   "heading_needs_cjk": false,
   "heading_starts": [],
-  "heading_punct": ".。;；:：!！?？—",
   "toc_entry_needs_cjk": false,
   "sent_end": ".!?.！？。;；:…”—』」】)",
   "reflow_min_len": 15,
-  "extract_reject_digit_start": true
+  "extract_reject_digit_start": true,
+  "wrap_reject_prefix_regex": "^\\s*(?:[IVXLCDM]{1,6}|\\d{1,3})\\s*[.)、:]",
+  "heading_reject_regex": "\\s+[IVXLCDM]{1,6}\\s*$|^(?:[A-ZÄÖÜ0-9]+[ .,&-]*)+$|·",
+  "heading_punct": ".。,，;；:：!！?？—"
  },
  "en": {
   "label": "English",

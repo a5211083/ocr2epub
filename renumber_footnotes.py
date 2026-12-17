@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+_WEAK_ZONE_ACCEPT = False   # v0.9n43 弱锚校准：main 按 --filter-params 设置
+
 r"""
 renumber_footnotes.py — OCR 文本整理工具：去页眉 + 页末注释整理为章末注释
 
@@ -316,7 +318,86 @@ FOLIO_EDGE_FORMS = _load_folio_edge_forms()
 # ---------------------------------------------------------------- 1. 切页
 
 @_traced
+def _var_int(name, fallback):
+    """v0.9n39：pipeline.json 变量注册表加载器（T1-5）。
+    返回 None = 该变量 enabled:false（功能关闭）；缺失/损坏回退 fallback+WARN。"""
+    try:
+        import json as _json
+        import os as _os
+        _p = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                           "pipeline.json")
+        _e = _json.load(open(_p, encoding="utf-8")).get(name)
+        if _e is None:
+            return fallback
+        if not _e.get("enabled", True):
+            return None
+        return int(_e.get("value", _e.get("default", fallback)))
+    except Exception:
+        print("[renumber] WARN pipeline.json 读取失败，变量 %s 回退默认 %d"
+              % (name, fallback), file=sys.stderr)
+        return fallback
+
+
+# ---- T3-40（v16）：删除/改写记录器——守恒门对账凭证（T0-6 凡删必留痕）----
+# 全部删除类与改写类出口须经 _rec_* 登记；sidecar 在成品写出点落盘。
+_HDRDEL = {"line_deleted": [], "inline_strip": [], "moved": [], "excluded_blank": 0}
+def _rec_del(layer, raw):
+    _HDRDEL["line_deleted"].append({"layer": layer, "raw": (raw or "").strip()})
+def _rec_inline(layer, before, after):
+    _HDRDEL["inline_strip"].append({"layer": layer, "before": (before or "").strip(), "after": (after or "").strip()})
+def _rec_moved(raw):
+    _HDRDEL["moved"].append({"raw": (raw or "").strip()})
+def _cc_norm(s):
+    # 与 conservation_check.norm 同款（改须同步）：剥 1-3 位裸数字、孤立点、全部空白与 \f
+    s = re.sub(r"(?<![\d])\d{1,3}(?![\d])", "", s)
+    s = re.sub(r"[·•‥․]{1,3}", "", s)
+    s = re.sub(r"\s+|\x0c", "", s)
+    return s
+
+def _bare_folio_stream_delete(text, max_gap=5, min_run=3):
+    """v0.9n42（T3-28b bare_folio 插件核心）：全集第 1 式裸页码行的流式删除。
+    双证（T2-2）：形态=空白为界独立裸数字行；结构=参与单增连续序列
+    （容缺 max_gap、链长 ≥ min_run）。书目页码/年份不成单调序列=天然豁免。
+    删除留痕（计数+样例），失败回退原文。"""
+    lines = text.split("\n")
+    idx = [i for i, l in enumerate(lines)
+           if re.fullmatch(r"\s*\d{1,4}\s*", l or "")]
+    runs = []
+    cur = []
+    last = None
+    for i in idx:
+        v = int(lines[i].strip())
+        if last is None or v - last <= max_gap and v > last:
+            cur.append(i)
+        else:
+            if len(cur) >= min_run:
+                runs.append(cur)
+            cur = [i]
+        last = v
+    if len(cur) >= min_run:
+        runs.append(cur)
+    n = 0
+    for r in runs:
+        for i in r:
+            _rec_del("bare_folio", lines[i])
+            lines[i] = ""
+            n += 1
+    if n:
+        print(f"[renumber] bare_folio：流式删裸页码行 {n} 行"
+              f"（{len(runs)} 序列，样例 {lines[runs[0][0]] or '∅'}）")
+    return "\n".join(lines)
+
+
 def _parse_pages(text, separator):
+    # v0.9n38-nfguard1127 / v0.9n39-varjson1127（T3-3/D6）：无 \f 且行数
+    # 超阈 = 无页结构，删除类处理禁止运行（T0-5 执行缺口）。拒绝并留痕，
+    # 强制显式 --separator。阈限读 pipeline.json（T1-5，禁写死）。
+    _th = _var_int("renumber.nf_guard_max_lines", 200)
+    if (_th is not None and separator is None and "\f" not in text
+            and text.count("\n") > _th):
+        raise ValueError(
+            "输入无 \\f 且 %d 行，判定页结构不存在，按 T0-5 拒绝运行；"
+            "请提供带分页导出或显式 --separator" % text.count("\n"))
     pages = text.split("\f") if separator is None else re.compile(separator, re.M).split(text)
     out = []
     for i, p in enumerate(pages):
@@ -759,17 +840,23 @@ def _strip_folio_tokens(pages, chains_list, top_n, min_form=4, stream_forms=None
                     if len(samples) < 60:   # v0.9n13: 样例上限，防日志/内存膨胀
                         samples.append((pg.idx + 1, s, "〔整行删除〕"))
                 elif len(rest.strip()) >= 8:
-                    pg.body_lines[i] = re.sub(r"^\s*\d{1,3}\s*", "", s).strip()
+                    _nw = re.sub(r"^\s*\d{1,3}\s*", "", s).strip()
+                    _rec_inline("quote_guard", s, _nw)
+                    pg.body_lines[i] = _nw
                     stripped += 1
                     if len(samples) < 60:
                         samples.append((pg.idx + 1, s, "〔引文守卫：仅剥数字〕"))
                 else:
-                    pg.body_lines[i] = rest.strip()
+                    _nw = rest.strip()
+                    _rec_inline("quote_guard", s, _nw)
+                    pg.body_lines[i] = _nw
                     stripped += 1
                     if len(samples) < 60:
                         samples.append((pg.idx + 1, s, rest.strip()))
                 break
         if del_idx:
+            for _di in sorted(del_idx):
+                _rec_del("companion", pg.body_lines[_di])
             pg.body_lines = [l for k, l in enumerate(pg.body_lines) if k not in del_idx]
             pg.lines = pg.body_lines
     # 二段：眉行清扫（v0.9n9 扩到含数字行）。两类残留都凭"剩余形态证书"删除：
@@ -807,6 +894,8 @@ def _strip_folio_tokens(pages, chains_list, top_n, min_form=4, stream_forms=None
                 if _nh and _cert_hit_forms(_nh, rem_forms):
                     delset.add(i)
         if delset:
+            for _di in sorted(delset):
+                _rec_del("rem_forms", pg.body_lines[_di])
             pg.body_lines = [l for k, l in enumerate(pg.body_lines) if k not in delset]
             pg.lines = pg.body_lines
             swept += len(delset)
@@ -1013,14 +1102,21 @@ def _detect_footnote_zone(lines, ratio, style_lock=None, skip_pred=None):
         zone_top += 1
     # v0.9e 弱锚点防护：dot/paren 区顶上方必须有硬边界（分隔线/页码行之上即页首），
     # 否则页底恰好是编号正文段的页会被整段吞成注释区（迪尼亚诺夫案：正文 1/2/5 段被吞）
+    # v0.9n43（弱锚校准插件）：weak_anchor_zone=true 时，paren/paren2 的硬边界要求
+    # 以位置证替代——区顶行在页尾带即放行（三证：形态+页尾带+页序），WARN 留痕。
     if prefer in ("dot", "paren", "paren2", "numsp") and zone_top > 0:
+        _hard = False
+        if (prefer in ("paren", "paren2") and _WEAK_ZONE_ACCEPT):
+            _hard = True
+            print(f"[renumber] WARN 弱锚校准：paren 注区以页尾带位置证放行（页内行{zone_top}）")
         _j3 = zone_top - 1
         while _j3 >= 0 and (not lines[_j3].strip() or PAGENUM_RE.match(lines[_j3].strip())):
             _j3 -= 1
-        if _j3 < 0 or not SEP_LINE_RE.match(lines[_j3].strip()):
+        if not _hard and (_j3 < 0 or not SEP_LINE_RE.match(lines[_j3].strip())):
             return n
     # v0.9n26 页底豁免行删除：索引均在锚点之下，k=zone_top 不受影响
     for _di in sorted(_skip_below, reverse=True):
+        _rec_del("note_bottom_skip", lines[_di])
         del lines[_di]
     return zone_top
 
@@ -1205,10 +1301,16 @@ def _renumber_chapter(pages_data, style_lock=None, quiet=False, toc_pages=()):
     else:
         families = ({style_lock: FAMILY_RES[style_lock]} if style_lock else FAMILY_RES)
     counters = {}
+    _used = set()          # v0.9n41（T3-9）：章内已发号集——锚空间章级全局
+    _used_out = set()      # v0.9n41：章内写出号集——1584 写出闸用
 
     def next_num(st):
-        counters[st] = counters.get(st, 0) + 1
-        return counters[st]
+        n = counters.get(st, 0) + 1
+        while n in _used:      # 跨族/同族撞号跳过（下一未占号）
+            n += 1
+        counters[st] = n
+        _used.add(n)
+        return n
 
     page_groups = []
     for pi, body, notes in pages_data:
@@ -1519,6 +1621,10 @@ def _generate_output(chapters, renumber, notes_title, page_join, reflow=True,
     sep = "\n\n" if reflow else "\n"
     blocks = []
     for ch in chapters:
+        # v0.9n41（T3-9）章内写出号集合：_used=配对期已发号（由章内注
+        # new_num 精确重建，无需跨函数传参）；_used_out=本函数写出累集。
+        _used = {n.new_num for n in ch.footnotes if n.new_num is not None}
+        _used_out = set()
         parts = []
         if ch.title:
             parts.append(ch.title)   # 章节标题（<<<CHAPTER>>> 正文行已被剔除）
@@ -1552,7 +1658,15 @@ def _generate_output(chapters, renumber, notes_title, page_join, reflow=True,
                 note_map = {}
                 for nt in ch.footnotes:
                     if nt.style != "symbol":
-                        _kn = nt.new_num if nt.new_num is not None else nt.num   # v0.9d: none 模式回退原号（v0.9c 被前置条件挡死）
+                        _kn = nt.new_num if nt.new_num is not None else nt.num
+                        # v0.9n41（T3-9）章内写出号唯一闸：撞已发号即递增，None 无害。
+                        if _kn is not None and _kn in _used_out:
+                            _old = _kn
+                            while _kn in _used_out:
+                                _kn += 1
+                            print(f"[renumber] WARN 章内注号撞号 {_old}→{_kn}："
+                                  f"页{pi+1} 注 {nt.raw[:24]!r}")
+                        _used_out.add(_kn)
                         if _kn is not None:
                             _key = (nt.style, _kn)
                             # v0.9f 审计#2: 键冲突禁止覆盖——被覆盖的注释不进 placed
@@ -1625,8 +1739,25 @@ def _generate_output(chapters, renumber, notes_title, page_join, reflow=True,
             if not inline:
                 lines = []
                 for nt in ch.footnotes:
-                    if renumber == "seq" and nt.new_num is not None and nt.style != "symbol":
-                        head = fmt_marker(nt.style, nt.new_num) or nt.raw
+                    # v0.9n41（T3-9）章末写出闸：new_num 缺省用 raw 原号时，
+                    # 撞章内已写号（每页重启编号的注归章末实证：同章五注同号 5）
+                    # 即递增取未占，保证写出号章内唯一（锚空间章级全局）。
+                    _wkn = nt.new_num if (renumber == "seq" and nt.new_num is not None
+                                          and nt.style != "symbol") else None
+                    if _wkn is None:
+                        _mm = re.match(r"^\D*(\d{1,4})", nt.raw or "")
+                        if _mm:
+                            _cand = int(_mm.group(1))
+                            if _cand in _used_out or _cand in _used:
+                                _old = _cand
+                                while _cand in _used_out or _cand in _used:
+                                    _cand += 1
+                                print(f"[renumber] WARN 章末注号撞号 {_old}→{_cand}："
+                                      f"{nt.text[:20]!r}")
+                            _wkn = _cand
+                    if _wkn is not None and nt.style != "symbol":
+                        _used_out.add(_wkn)
+                        head = fmt_marker(nt.style, _wkn) or nt.raw
                     else:
                         head = nt.raw if nt.raw else "(注释)"
                     lines.append(f"{head} {nt.text}".rstrip())
@@ -1634,8 +1765,22 @@ def _generate_output(chapters, renumber, notes_title, page_join, reflow=True,
             elif tail:
                 lines = []
                 for nt in tail:
-                    if renumber == "seq" and nt.new_num is not None and nt.style != "symbol":
-                        head = fmt_marker(nt.style, nt.new_num) or nt.raw
+                    _wkn = nt.new_num if (renumber == "seq" and nt.new_num is not None
+                                          and nt.style != "symbol") else None
+                    if _wkn is None:
+                        _mm = re.match(r"^\D*(\d{1,4})", nt.raw or "")
+                        if _mm:
+                            _cand = int(_mm.group(1))
+                            if _cand in _used_out:
+                                _old = _cand
+                                while _cand in _used_out:
+                                    _cand += 1
+                                print(f"[renumber] WARN 章末注号撞号 {_old}→{_cand}："
+                                      f"{nt.text[:20]!r}")
+                            _wkn = _cand
+                    if _wkn is not None and nt.style != "symbol":
+                        _used_out.add(_wkn)
+                        head = fmt_marker(nt.style, _wkn) or nt.raw
                     else:
                         head = nt.raw if nt.raw else "(注释)"
                     lines.append(f"{head} {nt.text}".rstrip())
@@ -1827,7 +1972,7 @@ def _dbg_diff_deleted(before, pages):
         _log("INFO", "DIFF", "remove_headers 删行含圈码 0 行")
 
 
-__VERSION__ = "v0.9n34-shdrchap1121"
+__VERSION__ = "v0.9n55-sidecar1130"
 def main():
     ap = argparse.ArgumentParser(
         description="按标号处理：去页眉/页码 + 注释归集章末 + 跨页引用修复。\n"
@@ -1863,6 +2008,9 @@ def main():
     ap.add_argument("--chapter-pattern", metavar="正则",
                     help="追加自定义章节标题正则（如西文书 \"^\\s*Section\\s\"），\n"
                          "与内置的「第X章/Chapter X/序章/附录」等规则同时生效")
+    ap.add_argument("--filter-params", default="{}",
+                    help="书级参数块 JSON（batch 注入；bare_folio_stream=true 时"
+                         "启用全集第 1 式裸页码行流式删除）")
     ap.add_argument("--renumber", choices=["seq", "none"], default="seq",
                     help="seq（默认）：注释按章重新连续编号，正文内标记同步改写\n"
                          "（只改本页注释对应的标记，章内顺序重编（含跨页回溯/前视改号））；\n"
@@ -1954,6 +2102,17 @@ def main():
         with open(args.input, encoding="utf-8") as f:
             text = f.read()
 
+        # v0.9n42（bare_folio 插件）：书级参数 bare_folio_stream=true 时，
+        # 全集第 1 式裸页码行流式删除（双证：形态+单调序列，详见函数注）。
+        import json as _json
+        global _WEAK_ZONE_ACCEPT
+        _prm = _json.loads(getattr(args, "filter_params", None) or "{}")
+        if _prm.get("weak_anchor_zone"):
+            _WEAK_ZONE_ACCEPT = True
+            print("[renumber] 弱锚校准：weak_anchor_zone 已启用（书级参数）")
+        if _prm.get("bare_folio_stream"):
+            text = _bare_folio_stream_delete(text)
+
         # v0.9n15 圈码归一：无论上游是否跑过 sup_note_prep，进流水线先统一为 [N]
         _n_circ = len(CIRCLED_ALL_RE.findall(text))
         text = norm_circled(text)
@@ -1969,7 +2128,11 @@ def main():
 
         # 1
         _log("INFO", "STG ", "1/6 _parse_pages")
-        pages = _parse_pages(text, args.separator)
+        try:
+            pages = _parse_pages(text, args.separator)
+        except ValueError as _e:
+            print(f"[renumber] WARN 拒绝运行: {_e}", file=sys.stderr)
+            sys.exit(1)
         copy_hits = _scan_copy_pages(pages)
         # v0.9n18 标记行级切页：部题/题名页无运行页眉，自动切页不为其分页，
         # 前一章正文尾会与题名页共享一个 \f 块；页级章界把前章尾段连页底注释
@@ -2049,6 +2212,7 @@ def main():
             # （输出漂移审计实证：final2 比 final 多一层"注释"）。只剔紧邻
             # zone 上方、与注释块标题精确等值的独立行，无形态猜测。
             if k > 0 and pg.lines[k - 1].strip() == args.notes_title:
+                _rec_del("notes_head", pg.lines[k - 1])
                 del pg.lines[k - 1]
                 k -= 1
                 _n_nhead += 1
@@ -2070,6 +2234,7 @@ def main():
                 if j2 >= 0 and SEP_LINE_RE.match(pg.body_lines[j2].strip()):
                     st2 = j2
                 zone2 = pg.body_lines[st2:e2]
+                for _l in zone2: _rec_moved(_l)
                 del pg.body_lines[st2:e2]
                 page_notes.extend((st2 + t, nt) for t, nt in
                                   enumerate(_parse_footnotes(zone2, pg.idx)))
@@ -2131,6 +2296,7 @@ def main():
                     _nhv = normalize_header(_bl)
                     if _cert_hit_forms(_nhv, {_form}) or _bl == _form \
                             or _nhv in {_form, _form.rstrip('.')}:
+                        _rec_del("stat_header", _bl)
                         del _pg.body_lines[_li]
                         if _li < len(_pg.lines):
                             del _pg.lines[_li]      # v0.9n28 master 同步，防下游索引级联
@@ -2147,6 +2313,7 @@ def main():
                                                         {_form})), None)
                         if _hit is not None:
                             _bl2 = _pg.body_lines[_hit].strip()
+                            _rec_del("stat_header", _bl2)
                             del _pg.body_lines[_hit]
                             _hit_ln = next(
                                 (k for k, l in enumerate(_pg.lines)
@@ -2285,11 +2452,39 @@ def main():
             for pg in pages:
                 if page_chapter[pg.idx] != ci:
                     continue
-                body_lines = [l for l in pg.body_lines if not CHAPTER_MARKER_RE.match(l.strip())]
+                # v0.9n37-restoren351124：恢复 v0.9n35 章标记行还原。11-24 下午
+                # 的 n36 回退基于错误归因（文选"丢五字"实系守恒门 \x0c 假阳性，
+                # 已勘误），撤销之，n35（Abel 章一起点修复）回归。n35 已知 caveat
+                # "会删真章题行"（F5 教训）登记待原迭代重修，十书回归现无差异。
+                # v0.9n40-markerdedup1127（T3-29）：标记还原去重——后继非空行
+                # 已以该题为前缀或等值（原题独立行/段熔接两种形态）则跳过插入，
+                # 消除档首题行双写（第三级门"页眉重复"现形的真身，非 SHDR 漏删）。
+                _lines = pg.body_lines
+                _nxt = [""] * len(_lines)
+                _last = ""
+                for _x in range(len(_lines) - 1, -1, -1):
+                    _nxt[_x] = _last
+                    if _lines[_x].strip():
+                        _last = _lines[_x].strip()
+                body_lines = []
+                for _x, _l in enumerate(_lines):
+                    _m = CHAPTER_MARKER_RE.match(_l.strip())
+                    if _m:
+                        _t = (_m.group(1) or "").strip() or (ch.title or '')
+                        _nn = re.sub(r"\s+", "", _nxt[_x]).rstrip(".").lower()
+                        _tt = re.sub(r"\s+", "", _t).rstrip(".").lower()
+                        if _t and _nn and (_nn == _tt or _nn.startswith(_tt)):
+                            print(f"[renumber] WARN 标记还原去重跳过：题「{_t[:20]}」后继行已含")
+                            continue
+                        if _t:
+                            body_lines.append(_t)
+                    else:
+                        body_lines.append(_l)
                 # v0.9n16: 剥页尾空行 padding。注释已抽入 footnotes，页尾空行只剩
                 # 版面意义；\f 衔接下它会变成下游 chunk 的尾随空串，逐遍重跑逐遍
                 # 累积空行（空白漂移实证）。页本体仍保留（审计#1 前视依赖）。
                 while body_lines and not body_lines[-1].strip():
+                    _HDRDEL["excluded_blank"] += 1
                     body_lines.pop()
                 # v0.9f 审计#1: 正文为空的页（整页被吞成注释区的"全注释页"、
                 # 只剩 <<<CHAPTER>>> 标记的章题页）也必须进 pages_data——
@@ -2329,6 +2524,7 @@ def main():
             if len(_ne) <= 2 and all(PAGENUM_RE.match(l.strip()) for l in _ne) and _ne:
                 _log("INFO", "STG6",
                      f"段级纯页码页删除：第{_pg.idx+1}页 ({'/'.join(l.strip() for l in _ne)})")
+                for _l in _ne: _rec_del("stg6_pure_pagenum_page", _l)
                 continue
             _kept.append(_pg)
         pages[:] = _kept
@@ -2336,6 +2532,191 @@ def main():
         out_text = _generate_output(chapters, args.renumber, args.notes_title,
                                     page_join, reflow=not args.no_reflow,
                                     inline=args.inline, prof=_lang_prof)
+        # v0.9n45（folio_residue 插件，书级开关，用户裁定 2026-11-28 T3-31）：
+        # 存量页码伤清除。out_text 按 \x0c 内联拼页（页末行以 \x0c 收尾），
+        # R1=章题前裸页码行/页末裸页码行删除；R2=同核重复词行尾页码剥离（核出现≥2次）。
+        # 裸 print 留痕（bare_folio 先例，直通 debug 日志）。
+        if _prm.get("folio_residue"):
+            _CH = re.compile(r"^(<<<CHAPTER>>>|CHAPTER\b|INTERCHAPTER\b|BOOK\b|KREU\b|PJESA\b)")
+            _pages2 = out_text.split("\x0c")
+            # 段=页或页内行（\x0c 与 \n 皆切），R2 核计数在段空间做
+            _segs = []
+            for _pgx in _pages2:
+                for _ln in _pgx.split("\n"):
+                    if _ln.strip():
+                        _segs.append(_ln.strip())
+            _cores = {}
+            for _s in _segs:
+                _cand = None
+                _mx = re.match(r"^(.*\S)\s+(\d{1,3})$", _s)
+                if _mx:
+                    _cand = _mx.group(1).strip()
+                else:
+                    _tk0 = _s.split()
+                    if len(_tk0) >= 2 and all(t == _tk0[0] for t in _tk0) and len(_s) >= 4:
+                        _cand = _s
+                if _cand:
+                    _tk = _cand.split()
+                    if len(_tk) >= 2 and all(t == _tk[0] for t in _tk) and len(_cand) >= 4:
+                        _cores[_cand] = _cores.get(_cand, 0) + 1
+            _r3_on = bool(_prm.get("folio_residue_r3"))
+            _out2 = []
+            for _pi, _pgx in enumerate(_pages2):
+                _ls = _pgx.split("\n")
+                _nxthead = ""
+                for _pj in range(_pi + 1, len(_pages2)):
+                    _f1 = next((x for x in _pages2[_pj].split("\n") if x.strip()), "")
+                    if _f1:
+                        _nxthead = _f1.strip()
+                        break
+                for _li, _ln in enumerate(_ls):
+                    _s = _ln.strip()
+                    _rest = [x for x in _ls[_li + 1:] if x.strip()]
+                    _m = re.fullmatch(r"(\d{1,4})", _s)
+                    if _m and not re.match(r"^(19|20)\d{2}$", _s):
+                        _nxt = _rest[0].strip() if _rest else _nxthead
+                        if _CH.match(_nxt):
+                            _ls[_li] = ""
+                            print(f"[renumber] folio_residue R1：章题前裸页码行删除：{_s}")
+                            continue
+                        if not _rest:
+                            _ls[_li] = ""
+                            print(f"[renumber] folio_residue R1：页末裸页码行删除：{_s}")
+                            continue
+                    _m2 = re.match(r"^(.*\S)\s+(\d{1,3})$", _s)
+                    if _m2:
+                        _core = _m2.group(1).strip()
+                        _tk = _core.split()
+                        if (len(_tk) >= 2 and all(t == _tk[0] for t in _tk)
+                                and len(_core) >= 4 and _cores.get(_core, 0) >= 2):
+                            _ls[_li] = _core
+                            print(f"[renumber] folio_residue R2：重复词行尾页码剥离：…{_m2.group(2)}（核={_core[:20]}）")
+                            continue
+                    if _li == 0 and _pi > 0 and _r3_on:
+                        # R3 存疑休眠（T2-2 教训 2026-11-28）：页首位置单证不足——
+                        # 注号/引用年/序号同样占据页首，v13e 实测 3 书误伤 ~50 处
+                        #（注号"35 列维…"、引文年"1646 ed. of…"被剥）。
+                        # 需第二证据（值唯一性/注区判定）设计后方可启用；
+                        # 真伤 lacan 页首"85"登记 T3-31 遗留。
+                        _m3 = re.match(r"^(\d{1,4})\s+(\S.{19,})$", _s)
+                        if _m3 and not re.match(r"^(19|20)\d{2}$", _m3.group(1)):
+                            _ls[_li] = _m3.group(2)
+                            print(f"[renumber] folio_residue R3：页首胶着页码剥离：{_m3.group(1)} | {_m3.group(2)[:24]}")
+                _out2.append("\n".join(_ls))
+            out_text = "\x0c".join(_out2)
+        # v0.9n52（author_head + paper_serial 两能力，形态命名，用户裁定 2026-11-29
+        # T3-32 整改 P1：analytic_fix 按形态拆分归位）：
+        # analytic 生产层污染清除一期。
+        # H1=低密度页眉锚·独立行：页首段整行全等=known_authors 成员→删
+        #   （章题紧邻后者=篇首作者行，保留）；SHDR 聚类主判定不变，本规则只补低密度漏网。
+        # H2=低密度页眉锚·胶着行：行首全等=作者名+空格，且（页首位置且余文小写起=
+        #   句子中段续流）或（前段=章题=篇首署名行）→剥名前缀。双重位置证+全等形，
+        #   余文大写起且非章首者不动（防"John Searle argues..."类正文误伤）。
+        # D（章题单印）已撤回：make_epub v1.13j 渲染去重（T3-29）在任，
+        # 且 renumber 删题行会断 make_epub 的章定位（v15 实测 rc=1）——不重复造轮子。
+        # 裸 print 留痕（bare_folio 先例）。语义类（交叉引用）恒只检不修。
+        if _prm.get("author_head") or _prm.get("paper_serial"):
+            def _norm(_t):
+                return re.sub(r"\s+", " ", _t).strip().lower().rstrip('.?')
+            _titles = set()
+            _authors = []
+            # v0.9n53（T3-33 二期，用户裁定 2026-11-30）：锚源优先题录侧车
+            # （机器真相），手写 known_authors/title_pages 仅作侧车缺失时的兜底。
+            # 预期差：侧车含 OCR 变体签名（Hempcl/Scarle）且个案形态 5 题无锚，
+            # H1 命中将比手写版（217）少这些签名对应的页眉——如实呈现不修补。
+            # v0.9n54 修正：renumber 的 input 可能是 .prepped（sup 转换链），
+            # 侧车基名须回退 .marked（t33_s2 实证路径错一位）。
+            _bases = [os.path.splitext(args.input)[0]]
+            if _bases[0].endswith(".prepped"):
+                _bases.append(_bases[0][:-len(".prepped")] + ".marked")
+            _sidecar = next((_b + ".toc_entries.json" for _b in _bases
+                             if os.path.exists(_b + ".toc_entries.json")), None)
+            if _sidecar:
+                try:
+                    _sd = _json.load(open(_sidecar, encoding="utf-8"))
+                    _authors = sorted({a for e in _sd.get("entries", [])
+                                       for a in e.get("authors", [])}, key=len, reverse=True)
+                    _titles = set(_norm(str(e.get("title")))
+                                  for e in _sd.get("entries", []) if e.get("title"))
+                    print(f"[renumber] 侧车锚源：作者 {len(_authors)} 名，题锚 {len(_titles)} 条")
+                except Exception as _e:
+                    print(f"[renumber] 侧车加载失败，回落手写参数：{_e}")
+                    _authors = []
+                    _titles = set()
+            if not _authors:
+                _authors = sorted((str(_a).strip() for _a in (_prm.get("known_authors") or [])),
+                                  key=len, reverse=True)
+            if not _titles:
+                for _tp in (_prm.get("title_pages") or []):
+                    if isinstance(_tp, (list, tuple)) and _tp:
+                        _titles.add(_norm(str(_tp[0])))
+            if _authors:
+                _tok = re.finditer(r"\x0c|\n|[^\x0c\n]+", out_text)
+                _stream = [(m.group(0), m.group(0) in ("\x0c", "\n")) for m in _tok]
+                _prev_text = ""
+                _page_first = True
+                _segs_txt = [s.strip() for s, sep in _stream if not sep and s.strip()]
+                # A=论读序号：标题段紧邻前裸 1-2 位数段；序列单调递增验证（容缺 2）
+                _cand_a = []
+                for _k in range(1, len(_segs_txt)):
+                    if (re.fullmatch(r"\d{1,2}", _segs_txt[_k - 1])
+                            and _norm(_segs_txt[_k]) in _titles):
+                        _cand_a.append((_segs_txt[_k - 1], _k - 1))
+                _seq_ok = len(_cand_a) >= 8
+                if _seq_ok:
+                    _vals = [int(v) for v, _ in _cand_a]
+                    _miss = sum(1 for a, b in zip(_vals, _vals[1:]) if not (1 <= b - a <= 3))
+                    if _miss > len(_vals) // 3:
+                        _seq_ok = False
+                _a_del = set()
+                if _prm.get("paper_serial") and _seq_ok:
+                    for v, _ki in _cand_a:
+                        _a_del.add(_ki)
+                _out3 = []
+                _seen = -1
+                _after_first_title = False
+                for _seg, _is_sep in _stream:
+                    if _is_sep:
+                        if _seg == "\x0c":
+                            _page_first = True
+                        _out3.append(_seg)
+                        continue
+                    _t = _seg.strip()
+                    if not _t:
+                        continue
+                    _seen += 1
+                    _is_title = _norm(_t) in _titles
+                    _hit_a = next((_a for _a in _authors if _t == _a), None)
+                    _hit_g = next((_a for _a in _authors if _t.startswith(_a + " ")), None)
+                    if _prm.get("author_head"):
+                        if _is_title:
+                            _after_first_title = True
+                        if _hit_a and _page_first and _after_first_title and not _is_title and _norm(_prev_text) not in _titles:
+                            print(f"[renumber] author_head H1：页首作者名页眉删除：{_t}")
+                            _page_first = False
+                            _prev_text = _t
+                            continue
+                        if _hit_g:
+                            _rest = _t[len(_hit_g):].strip()
+                            _after_title = _norm(_prev_text) in _titles
+                            _coauth = bool(re.match(r"^and\s+\S", _rest)) and any(
+                                _rest[4:].startswith(_a2 + " ") or _rest[4:] == _a2
+                                for _a2 in _authors)
+                            if _rest and not _coauth and _after_first_title and ((_page_first and _rest[0].islower()) or _after_title):
+                                print(f"[renumber] author_head H2：作者名前缀剥离：{_hit_g} | {_rest[:24]}")
+                                _out3.append(_rest)
+                                _page_first = False
+                                _prev_text = _t
+                                continue
+                    if _seen in _a_del:
+                        print(f"[renumber] paper_serial A：论读序号删除：{_t}")
+                        _page_first = False
+                        _prev_text = _t
+                        continue
+                    _out3.append(_seg)
+                    _page_first = False
+                    _prev_text = _t
+                out_text = "".join(_out3)
         output = args.output or (args.input + ".clean.txt")
         with open(output, "w", encoding="utf-8") as f:
             f.write(out_text)
@@ -2405,6 +2786,31 @@ def main():
         _log("ERROR", "CRASH", "管线异常，未写出成品。traceback:\n" + _tb.format_exc())
         raise
 
+
+    # T3-40（v16）：删除对账 sidecar——整族形态供守恒门对称豁免（in_clean=False 者）
+    try:
+        import json as _json
+        _seen = {}
+        for _e in _HDRDEL["line_deleted"]:
+            _k = _e["raw"]
+            _v = _seen.setdefault(_k, {"raw": _k, "norm": _cc_norm(_e["raw"]), "count": 0, "layers": set()})
+            _v["count"] += 1
+            _v["layers"].add(_e["layer"])
+        _doc = {"version": 1,
+                "deleted_forms": [
+                    {"raw": _v["raw"], "norm": _v["norm"], "count": _v["count"],
+                     "layers": sorted(_v["layers"]), "in_clean": _v["raw"] in out_text}
+                    for _v in _seen.values()],
+                "inline_strips": _HDRDEL["inline_strip"],
+                "moved_count": len(_HDRDEL["moved"]),
+                "excluded_blank_lines": _HDRDEL["excluded_blank"]}
+        with open(output + ".hdrdel.json", "w", encoding="utf-8") as _fh:
+            _json.dump(_doc, _fh, ensure_ascii=False, indent=1)
+        _log("INFO", "HDRDEL", f"删除对账 sidecar：{len(_doc['deleted_forms'])} 形态，"
+             f"共 {sum(_v['count'] for _v in _seen.values())} 行，"
+             f"inline {len(_doc['inline_strips'])} 条，搬迁 {len(_HDRDEL['moved'])} 行")
+    except Exception as _e:
+        _log("WARN", "HDRDEL", f"sidecar 写出失败：{_e}")  # 门侧回退显形，不 rc 失败
 
 if __name__ == "__main__":
     main()

@@ -194,17 +194,53 @@ def normalize_header(line):
     return s
 
 
+# v0.10m：独立罗马页码词剥除（Abel/de Gruyter 案 2026-11-23：罗马页码
+# 前置件的页眉 "Vorwort VI"/"VI Vorwort" 此前不切页，前置件整体粘成大块，
+# 部题页+章一首页被尾页救援吞进目录区块，章一开篇段落无法归章）。
+# 仅剥"以空白为界的合法罗马数字词"（严格数字验证，in/im 等词尾不受影响）。
+_ROMAN_TOKEN = re.compile(
+    r"(?i)^M{0,4}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$")
+
+
+def _roman_page_stripped(line):
+    toks = line.strip().split()
+    if len(toks) >= 2 and len(toks[-1]) <= 6 and _ROMAN_TOKEN.match(toks[-1]):
+        toks = toks[:-1]
+    if len(toks) >= 2 and len(toks[0]) <= 6 and _ROMAN_TOKEN.match(toks[0]):
+        toks = toks[1:]
+    return " ".join(toks)
+
+
 @_traced
-def auto_split_lines(text):
+def auto_split_lines(text, _fmod=None, _fctx=None):
     """无 \f 时按页眉/页码行自动切页。
 
     页界 = 全局出现 >=3 次的行（页眉模板，容忍页码同行/前导）+ 构成
     单调递增序列的独立页码行（容缺页、容小幅跳号）。页码在页顶还是
     页底无需判断：统一从该行之前断开，页眉/页码行保留在页首（删除归 renumber_footnotes，toc 只切不删）。
     返回 (page_line_lists, header_forms, num_values)；无法识别返回 None。
-    """
+
+    v0.10q-romanplugin1124：罗马尾剥离从无条件（v0.10m，误伤 eko 章号
+    罗马→塌 8 章）改为 roman_page 插件通道——on_autosplit_lines 一次性
+    序列方差判别 folio/章号形态（O(n) 单遍），仅 folio 词干预剥；未启用
+    插件的书零判别零剥离零开销（回 v0.10k 行为）。"""
     from collections import Counter
     lines = text.split("\n")
+    # ---- roman_page 插件通道（v0.10q 定稿语义）：书级"计数期整列预剥"开关 ----
+    # 双案史：v0.10m 核心无条件剥 → Abel 页眉尾 folio 修复（555 页）但
+    # eko 章号罗马误剥塌 8 章（520 页）；直方图/模板助攻/提升规则三版
+    # 判别均经沙盒实证不可分（2026-11-25）。按"同形态异需求无不变量"归
+    # 插件书级参数：strip_counting=true 的书整列预剥（复刻 v0.10m），
+    # 未启用书零剥零开销（v0.10k 行为，eko/german 安全）。
+    if _fmod is not None and hasattr(_fmod, "on_autosplit_lines"):
+        try:
+            _r = _fmod.on_autosplit_lines(lines, _fctx or {})
+        except Exception as _e:
+            _r = None
+            print(f"[TOC] WARN roman_page 判别异常（按无剥继续）: {_e}")
+        if _r:
+            lines = [_roman_page_stripped(l) for l in lines]
+            print("[TOC] roman_page：计数期整列预剥已启用（书级参数）")
     cnt = Counter()
     for l in lines:
         n = normalize(l)
@@ -232,7 +268,8 @@ def auto_split_lines(text):
 
     pages, cur = [], []
     for i, l in enumerate(lines):
-        if cur and (normalize_header(l) in header_forms or i in seq_idx):
+        if cur and (normalize_header(l) in header_forms
+                    or i in seq_idx):
             pages.append(cur)
             cur = []
         cur.append(l)
@@ -366,8 +403,13 @@ def find_toc_region(pages, profiles, lang=None):
             # 书末多栏目录的栏间长行会把连续若干页都打成混合页，救一页
             # 即停丢的是后续章题（阿尔巴尼亚书末目录实证）。
             _nx = _merge_wrapped_toc_lines(pages[toc_end + 1], profiles[lang_found])
+            # v0.10l：条目形态行排除引文形态——( 开头或 (S.|p.|PP.) 引页尾的行
+            # 是参考文献归属行不是目录条目（Abel 尾页救援误吸卷首部题页实证）
             _entries = sum(1 for _l in _nx
                            if re.search(r"[0-9０-９]{1,4}\s*$", _l.strip())
+                           and not re.match(r"^\s*\(", _l)
+                           and not re.search(
+                               r"(?:S\.|PP?\.)\s*[0-9０-９]{1,4}\s*$", _l)
                            and len(normalize(_l)) >= profiles[lang_found]["min_len"])
             # v0.10d 双栏指纹：多栏目录页的页码列会让条目文本行与页码行分家，
             # 条目形态行数不足——此时页内 >=2 纯页码行 且 >=2 短文本行即是目录页
@@ -409,7 +451,14 @@ def _merge_wrapped_toc_lines(lines, prof):
                 continue
             if (i + 1 < L and digit_tail.search(lines[i + 1])
                     and not re.match(r"^\s*第[0-9０-９一二三四五六七八九十]{1,3}[章节部分]",
-                                     lines[i + 1])):
+                                     lines[i + 1])
+                    # v0.10l：档案键 wrap_reject_prefix_regex——下一行剥尾页码后
+                    # 命中章号形态（罗马/阿拉伯+点）则是新条目非折行尾，禁向上
+                    # 归并（Abel 德文部级题行+章条目误粘丢章，2026-11-22 实证）
+                    and not (prof.get("wrap_reject_prefix_regex") and re.match(
+                        prof["wrap_reject_prefix_regex"],
+                        re.sub(r"([\s．.]*[0-9０-９]{1,4})+\s*$", "",
+                               lines[i + 1])))):
                 out.append(l + re.sub(r"([\s．.]*[0-9０-９]{1,4})+\s*$",
                                       "", lines[i + 1]).strip())
                 i += 2
@@ -426,18 +475,141 @@ def _merge_wrapped_toc_lines(lines, prof):
         i += 1
     return out
 
+_ROMAN_OCR_MAP = str.maketrans({
+    "1": "i", "|": "i", "¡": "i", "!": "i", "l": "i", "I": "i", "L": "i",
+    "u": "v", "U": "v", "V": "v",
+    "K": "x", "k": "x", "×": "x",
+    "G": "c", "g": "c",
+    "M": "m",
+})
+
+
+def normalize_roman_ocr(tok):
+    """v0.10p：罗马形 token 的 OCR 置换（仅形态判定用，不回写文本）。
+    混淆对：1|¡!iIl→i，uUV→v，Kk×→x，Gg→c，M→m（rn 连笔≈m 由调用侧预并）。
+    a/e/f/h/j/n/o/p/q/r/s/t/w/y/z 等不映射——含任一即非纯罗马形。"""
+    return tok.translate(_ROMAN_OCR_MAP)
+
+
+def _roman_tail_form(r):
+    """形态 A 判定（v0.10p）：余部为罗马/数字记号收束于行尾。
+    句点是行结束标记而非词的一部分。不看长度。
+    数字版先于罗马置换判定（纯数字 token 不过 OCR 置换，防 1→i 污染）。"""
+    r = r.strip()
+    if not r:
+        return True  # 完全等值重复，放行交 add() 的 seen 去重
+    r2 = r.rstrip(".．").strip()
+    if not r2:
+        return True  # 纯句点差（尾点有无），行收束形态
+    if re.fullmatch(r"\d{1,4}\s*[.．)]?", r):
+        return True  # 数字编号（原文形态，先判，不过罗马置换）
+    r3 = normalize_roman_ocr(r2.lower())
+    return bool(re.fullmatch(r"[ivxlcdm]{1,6}", r3))
+
+
+# v0.10u（T3-33 一期修正，用户裁定 2026-11-29）：侧车自解析——题/页/作者
+# 全部出自原始目录行的独立行解析（不依赖 v0.10r 的 title_pages 配对，
+# 该机障登记为三期整改项，消费方切换后其职责被本侧车取代）。
+# 作者段=行尾大写词/缩写序列（可含 and 双作者）；附着判据=解析题与既有
+# 官方题（extract_titles_auto 的 titles 列表）归一全等，几何误报自然脱落。
+_AUTHOR_RE = re.compile(
+    r"((?:(?:[A-Z]\.\s*|[A-Z][a-z'’\-]+\s+))+[A-Z][a-z'’\-]+)$")
+_AUTHOR_PAGE_RE = re.compile(
+    r"^((?:(?:[A-Z]\.\s*|[A-Z][a-z'’\-]+\s+))+[A-Z][a-z'’\-]+"
+    r"(?:\s+and\s+(?:(?:[A-Z]\.\s*|[A-Z][a-z'’\-]+\s+))*[A-Z][a-z'’\-]+)?)\s+(\d{1,4})$")
+
+
+_TH_DEFAULT = {"words": (3, 2), "seg": (5, 45), "min": 8,
+               "skip": ("Part", "Contents", "Acknowledgments", "Introduction", "Copyrighted"),
+               "keep": ("Further Reading",)}
+
+
+def _parse_toc_lines(pages, r0, r1, official=None, th=None):
+    """原始目录行 → (entries, skipped)：独立解析+形态自证，零外部依赖。
+
+    不用 extract_titles_auto 的官方题集合仲裁——该机在 prepped 行上对本底
+    本丢 13 篇且题尾粘页/截断（t33_p5 实证），侧车比它更完整。收条判据
+    纯形态：非 Part/Reading/前言类行 +（带作者段或带篇目序号）+ 页码齐。"""
+    raw = []
+    for pi in range(r0, r1 + 1):
+        for l in pages[pi]:
+            if not l.strip():
+                continue
+            l = re.sub(r"([A-Za-z])(\d{1,4})", r"\1 \2", l.strip())
+            l = re.sub(r"(\d{1,2})([A-Z])", r"\1 \2", l)
+            raw.append(l)
+    _th = dict(_TH_DEFAULT)
+    if th:
+        _th.update(th)
+    out, skipped = [], []
+    i = 0
+    while i < len(raw):
+        s = raw[i]
+        i += 1
+        page = None
+        m = re.match(r"^(.*?)\s+(\d{1,4})$", s)
+        body = s
+        if m:
+            body, page = m.group(1).strip(), int(m.group(2))
+        had_serial = bool(re.match(r"^\d{1,2}\s", body))
+        authors = []
+        tpart = body
+        for _w in _th["words"]:
+            _mk = re.match(
+                r"^(.*?)\s+((?:(?:[A-Z]\.\s*|[A-Z][a-z'’\-]+\s+)){%d}[A-Z][a-z'’\-]+)$" % (_w - 1), body)
+            if not _mk or not (_th["seg"][0] <= len(_mk.group(2)) <= _th["seg"][1]):
+                continue
+            _tp = _mk.group(1).strip()
+            while re.match(r"^\d{1,2}\s", _tp):
+                _tp = re.sub(r"^\d{1,2}\s+", "", _tp)
+            _tp = _tp.strip(" \t-—–:：、")
+            _last2 = _tp.split()[-2:] if len(_tp.split()) >= 2 else _tp.split()
+            _fw = ("and", "or", "of", "the", "in", "on", "for", "with", "to")
+            if len(_tp) >= _th["min"] and not any(
+                    w.lower() in _fw for w in _last2):
+                authors = [_mk.group(2).strip()]
+                tpart = _tp
+                break
+        if i < len(raw):
+            if page is None and re.fullmatch(r"\d{1,4}", raw[i].strip()):
+                page = int(raw[i].strip())
+                i += 1
+            elif not authors:
+                m2 = _AUTHOR_PAGE_RE.match(raw[i].strip())
+                if m2:
+                    authors = [x.strip() for x in re.split(r"\s+and\s+", m2.group(1).strip())]
+                    page = int(m2.group(2))
+                    i += 1
+        while re.match(r"^\d{1,2}\s", tpart):
+            tpart = re.sub(r"^\d{1,2}\s+", "", tpart)
+        tpart = tpart.strip(" \t-—–:：、")
+        if not tpart or any(tpart.startswith(p) for p in _th["skip"]):
+            skipped.append(s)
+            continue
+        if page is None or not (authors or had_serial
+                                or any(tpart.startswith(p) for p in _th["keep"])):
+            skipped.append(s)
+            continue
+        if official is not None and normalize(tpart) in official:
+            tpart = official[normalize(tpart)]
+        out.append({"title": tpart, "page": page, "authors": authors})
+    return out, skipped
+
+
 def extract_titles_auto(pages, toc_start, toc_end, prof,
                         _filter=None, _fctx=None):
     """从目录区提取章标题：条目行取「条目」部分；无页码的干净短行是篇名。
     判定标准全部来自语言档案 prof（zh 默认与旧硬编码逐条等价）。"""
     titles, seen = [], set()
     _filter_warned = False
-    def add(t):
+    title_pages = []   # v0.10r（T3-4/D7）：题名→目录页码对，持久化供切点裁定
+    def add(t, pg=None):
         n = normalize(t)
         if n and n not in seen:
             seen.add(n)
             titles.append(t)
-            print(f"[TIT-{len(titles):02d}] {t[:30]!r}")
+            title_pages.append([t, pg])
+            print(f"[TIT-{len(titles):02d}] {t[:30]!r} p{pg if pg else '-'}")
 
     # 档案键 extract_reject_digit_start（默认 False=维持旧行为）：编号开头
     # （"1. …"）的目录条目是否拒收为标题。sq= true——本书章=KREU 块+全大写
@@ -518,6 +690,15 @@ def extract_titles_auto(pages, toc_start, toc_end, prof,
                 # （《德国观念论的终结》混合页实证），页首页码行直接 break
                 # 会让同页剩余目录条目全丢；continue 对纯目录页无行为差异。
                 continue
+            # v0.10r（T3-4/D7）：作者+页码行（标准式条目第二行，"P. F. Strawson 41"），
+            # 页码归上一题名——条目不匹配 ENTRY/DOTS 正则（无点线/斜杠），页码数据
+            # 仅此一处可得。前缀须人名形态且非 Part/Further 等非篇行。
+            _m_ap = re.match(r"^([A-Z][A-Za-z.'\-]*(?:\s+[A-Z][A-Za-z.'\-]*)*)\s+(\d{1,4})\s*$", s)
+            if (_m_ap and titles
+                    and len(_m_ap.group(1).split()) >= 2
+                    and not _m_ap.group(1).lower().startswith(("part", "further", "contents", "index"))):
+                title_pages[-1][1] = int(_m_ap.group(2))
+                continue
             m = TOC_ENTRY_RE.match(s) or TOC_DOTS_RE.match(s)
             if m:
                 if _rej_digit and re.match(r"^\s*\d", s):
@@ -530,15 +711,21 @@ def extract_titles_auto(pages, toc_start, toc_end, prof,
                     if _tl:
                         t = _tl
                 if t:
+                    # v0.10r（T3-4/D7）：捕获条目页码组（组布局无关，取纯数字组）
+                    _pg = None
+                    for _g in (m.groups()[1:] or ()):
+                        if _g and re.fullmatch(r"\d{1,4}", _g.strip()):
+                            _pg = int(_g.strip())
+                            break
                     if prof["colon_split_alias"] and (("：" in t) or (":" in t)):
                         parts = re.split(r"[：:]", t)
                         suf = parts[-1].strip(" \t-—–:：、，。/／")
                         if suf and suf != t and len(normalize(parts[0])) <= 14:
-                            add(suf)
+                            add(suf, _pg)
                         else:
-                            add(t)
+                            add(t, _pg)
                     else:
-                        add(t)
+                        add(t, _pg)
                     nonmatch = 0
                 continue
             # 档案键 extra_accept_regex 命中的行 = 目录条目形态，不是篇名：
@@ -582,6 +769,22 @@ def extract_titles_auto(pages, toc_start, toc_end, prof,
                     and not (prof["reject_end_punct"]
                              and s.rstrip()[-1:] in prof["reject_end_punct"]
                              and not (s.isupper() or len(s.split()) <= 4))
+                    # v0.10l：篇名候选排除引文归属行（(S.|p.) 引页尾，同尾页救援口径）
+                    and not re.search(r"(?:S\.|PP?\.)\s*[0-9０-９]{1,4}\s*[)）]?\s*$", s)
+                    # v0.10l：篇名候选不得以已收标题（≥8 字）为前缀—— glued 页上
+                    # 部题+副题合并行（Erster Teil Die Willen-zur-Macht-Prozesse）会
+                    # 冒充篇名（Abel 实证，2026-11-22）。
+                    # v0.10p-prefixroman1124 形态识别修正：前缀关系两类形态——
+                    # 编号链兄弟题（CHAPTER II. 对 CHAPTER I.）与 glued 副题。
+                    # 判据不看长度，看衔接字符形态+行收束：余部为罗马/数字记号
+                    # 收束于行尾（形态 A）=兄弟题放行；余部为词形态（形态 B）=
+                    # glued 副题照拒。罗马号先过 OCR 置换（normalize_roman_ocr），
+                    # Vl/lI/1V 等失误自动纠正。误伤史：v0.10l 原规则连坐拒绝
+                    # CHAPTER II/III/IV（Saintsbury 丢三章、Ekonomia 塌 8 章，
+                    # 2026-11-24 取证定案）。
+                    and not any(
+                        n.startswith(x) and not _roman_tail_form(n[len(x):])
+                        for x in seen if len(x) >= 8)
                     and not _heading_hit(normalize(s), prof["_headings"])):
                 _t9 = re.sub(r"[\s．.]*[0-9０-９]{1,4}\s*$", "", s).strip()
                 if prof["strip_trailing_roman"]:
@@ -686,7 +889,7 @@ def extract_titles_auto(pages, toc_start, toc_end, prof,
                 titles.extend(_added)
         except re.error as _e:
             _log("WARN", "TOC ", "章题形态锚 %r 编译失败（%s），不过滤" % (_anchor, _e))
-    return titles
+    return titles, title_pages
 
 
 def toc_extract_titles(pages, n_toc_pages):
@@ -754,7 +957,7 @@ def _short_title_with_author(pages, tn, search_from=0):
 
 @_traced
 def find_chapters(pages, titles, threshold=0.8, search_from=0, exclude_pages=None,
-                  multi_hit=False):
+                  multi_hit=False, _anchor_guard=True):
     """逐标题找首次出现页。返回 (found, toc_pages)：
     found = {页idx: [(行idx, 标题)]}，同页可多章。
     短标题优先用作者行锚定；锚定失败退回普通首匹配。
@@ -799,10 +1002,29 @@ def find_chapters(pages, titles, threshold=0.8, search_from=0, exclude_pages=Non
                 h = _short_title_with_author(pages, cand, anchor)
             if h is None:
                 for pi, lines in enumerate(pages):
-                    if pi < anchor or pi in _excl:
+                    if pi < anchor:
                         continue
+                    # v0.10o-revertn1124：v0.10n 豁免页严格通道回退。
+                    # v0.10n 对豁免页弃用模糊匹配改走精确+无点线通道，初衷
+                    # 为 Abel 章一案（尾页救援吞题页致漏锚），但误伤
+                    # Saintsbury（丢 CHAPTER II/III/IV）与 Ekonomia（塌 8
+                    # 章）——两书题行落在豁免页且需模糊匹配（OCR 尾点/罗马
+                    # 号差异），严格通道不收即 MISS。回退为全页统一模糊路径；
+                    # Abel 的正解（双档：精确优先、失败回退模糊）待原迭代带
+                    # 全量回归重修。v0.10m 的罗马页码词剥除等改动不受影响。
                     for li, l in enumerate(lines):
                         if _title_hit(l, cand, threshold):
+                            # v0.10s-anchorfix1127（T3-29）：条目形态守卫——
+                            # 命中行=题名+尾独立页码（目录条目）通常不可能是章
+                            # 题，跳过继续走查（v1-3 页码尾守卫的锚定侧镜像）。
+                            # 书级可关：plugins.json 参数 anchor_listing_guard=false
+                            # （lacan 案——其章题与页眉同形不可分，守卫致无锚）。
+                            _rest = re.sub(r"\s+", "", l).rstrip(".")
+                            _ct = re.sub(r"\s+", "", cand).rstrip(".")
+                            if (_anchor_guard
+                                    and _rest.startswith(_ct) and re.fullmatch(
+                                        r"\d{1,4}", _rest[len(_ct):] or "")):
+                                continue
                             h = (pi, li)
                             break
                     if h:
@@ -846,7 +1068,7 @@ def find_chapters(pages, titles, threshold=0.8, search_from=0, exclude_pages=Non
 
 
 
-__VERSION__ = "v0.10k-plugin1122"
+__VERSION__ = "v0.10y-threg1130"
 
 
 def main():
@@ -866,6 +1088,8 @@ def main():
                     help="标题模糊匹配阈值 0~1（默认 0.8）。找不到→调低；找错→调高")
     ap.add_argument("--lang-file", metavar="路径",
                     help="语言档案 JSON，默认取脚本同目录 toc_languages.json")
+    ap.add_argument("--orig-src", metavar="路径",
+                    help="T3-33：原始书源路径（未经 srcprep）；题录侧车作者列在 srcprep 被剥，须回原始行解析")
     ap.add_argument("--lang", metavar="代码",
                     help="强制使用档案中某种语言（如 de/en），跳过语言自动判定")
     ap.add_argument("--marker", default="<<<CHAPTER>>>",
@@ -920,9 +1144,31 @@ def main():
     with open(args.input, encoding="utf-8") as f:
         text = f.read()
 
+    # v0.10q：插件模块提前加载（auto_split 的 roman_page 判别在切页前需用）
+    _fmod = None
+    _filter = None
+    _fctx_base = {}
+    if getattr(args, "filter", None):
+        try:
+            import importlib.util as _ilu
+            _spec = _ilu.spec_from_file_location("_book_filter", args.filter)
+            _fmod = _ilu.module_from_spec(_spec)
+            _spec.loader.exec_module(_fmod)
+            import json as _json
+            _fctx_base = {"stem": os.path.splitext(
+                              os.path.basename(args.input))[0],
+                          "params": _json.loads(args.filter_params or "{}")}
+            _filter = getattr(_fmod, "on_toc_entry_line", None)
+            if not callable(_filter):
+                _filter = None
+            print(f"[TOC] 插件模块已加载: {args.filter}")
+        except Exception as _e:
+            print(f"[TOC] WARN 插件加载失败（按无插件继续）: {_e}")
+            _fmod, _filter = None, None
+
     header_forms, num_vals = set(), set()
     if args.separator is None and "\f" not in text:
-        auto = auto_split_lines(text)
+        auto = auto_split_lines(text, _fmod=_fmod, _fctx=_fctx_base)
         if auto is None:
             print("未检测到 \\f，且无法从页眉/页码行推断分页，请用 --separator 指定分页行",
                   file=sys.stderr)
@@ -957,33 +1203,12 @@ def main():
                   f"或临时用 --lang 代码 强制语言 / --toc-file 标题列表 / --toc-pages N。",
                   file=sys.stderr)
             sys.exit(1)
-        # v0.10k 个案插件加载：importlib 载入 filter.py，校验契约函数，
-        # 异常/缺函数 → WARN 并按无插件继续（插件是增强不是闸门）。
-        _filter = None
-        _fctx = None
-        if getattr(args, "filter", None):
-            try:
-                import importlib.util as _ilu
-                _spec = _ilu.spec_from_file_location(
-                    "_book_filter", args.filter)
-                _mod = _ilu.module_from_spec(_spec)
-                _spec.loader.exec_module(_mod)
-                _fn = getattr(_mod, "on_toc_entry_line", None)
-                if not callable(_fn):
-                    raise AttributeError("缺 on_toc_entry_line 契约函数")
-                import json as _json
-                _filter = _fn
-                _fctx = {"stem": os.path.splitext(
-                             os.path.basename(args.input))[0],
-                         "params": _json.loads(args.filter_params or "{}"),
-                         "prof": profiles[region[2]]}
-                print(f"[TOC] 插件过滤器已加载: {args.filter}")
-            except Exception as _e:
-                print(f"[TOC] WARN 插件过滤器加载失败（按无插件继续）: {_e}")
-                _filter = None
-        titles = extract_titles_auto(pages, region[0], region[1],
-                                     profiles[region[2]],
-                                     _filter=_filter, _fctx=_fctx)
+        # v0.10q：模块已在切页前加载；此处补 prof 上下文供提取钩子
+        _fctx = dict(_fctx_base)
+        _fctx["prof"] = profiles[region[2]]
+        titles, title_pages = extract_titles_auto(pages, region[0], region[1],
+                                                  profiles[region[2]],
+                                                  _filter=_filter, _fctx=_fctx)
         # v0.10c 权威标题列表落盘：make_epub 不再自提（判定单点），
         # 经 renumber 转写到其输出旁后优先消费
         try:
@@ -1018,7 +1243,9 @@ def main():
                                      exclude_pages=range(region[0], region[1] + 1)
                                      if region else None,
                                      multi_hit=bool(profiles[args._lang_code].get(
-                                         "chapter_title_regex")) if region else False)
+                                         "chapter_title_regex")) if region else False,
+                                     _anchor_guard=_fctx_base.get("params", {}).get(
+                                         "anchor_listing_guard", True))
     if toc_pages:
         print(f"目录页：{sorted(p + 1 for p in toc_pages)}（已排除）")
 
@@ -1053,6 +1280,85 @@ def main():
             print(f"目录页 sidecar：{len(_toc_pg)} 页 → {os.path.splitext(output)[0]}.tocpages.json")
         except Exception as _e:
             _log("WARN", "TOC ", f"sidecar 写出失败: {_e}")
+
+    # v0.10r（T3-4/D7）：题名→目录页码对持久化，供锚定与切点裁定（T1-4）
+    title_pages = []  # T3-39：--toc-file 路径下 title_pages 仅在自动分支赋值，先兜底绑定
+    try:
+        with open(os.path.splitext(output)[0] + ".title_pages.json", "w", encoding="utf-8") as _tpf:
+            json.dump(title_pages, _tpf, ensure_ascii=False, indent=1)
+        print(f"[TOC] title_pages 落盘 {len(title_pages)} 条")
+    except Exception as _e:
+        _log("WARN", "TOC ", f"title_pages 写出失败: {_e}")
+
+    # v0.10u（T3-33 一期修正）：侧车自解析——题锚=既有官方题，页/作者=原始行解析。
+    try:
+        _official = {normalize(t): t for t in titles}
+        # v0.10v 修正：解析输入必须取源文件原始行——dump 点 pages 已历
+        # 目录换行合并；更关键者，batch 场景下 toc_mark 的输入是 srcprep 产物，
+        # 作者列在 srcprep 已被剥（t33 取证实证），故回 --orig-src 原始书源，
+        # 以目录区首末行锚定位，取原始行序列喂解析器。
+        _raw_pages = None
+        try:
+            _src_text = open(args.orig_src or args.input, encoding="utf-8",
+                             errors="replace").read()
+            _src_lines = _src_text.split("\n")
+            def _ne(_pg):
+                return next((x.strip() for x in _pg if x.strip()), "")
+            _first = _ne(pages[region[0]])
+            _last = ""
+            for _pi in range(region[1], region[0] - 1, -1):
+                _ll = [x.strip() for x in pages[_pi] if x.strip()]
+                if _ll:
+                    _last = _ll[-1]
+                    break
+            _i0 = next((k for k, l in enumerate(_src_lines)
+                        if l.strip() == _first), None)
+            _i1 = next((k for k in range(len(_src_lines) - 1, -1, -1)
+                        if _src_lines[k].strip() == _last), None) if _last else None
+            if _i0 is not None and _i1 is not None and _i1 > _i0:
+                _raw_pages = [_src_lines[_i0:_i1 + 1]]
+        except Exception:
+            _raw_pages = None
+        if _raw_pages is None:
+            _raw_pages = [pages[pi] for pi in range(region[0], region[1] + 1)] if region else []  # T3-39：region 为空（--toc-file）时回退空页集
+        # T1-5：侧车阈值读 pipeline.json 注册表（禁写死，用户裁定 2026-11-30）
+        _th = dict(_TH_DEFAULT)
+        try:
+            _pp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pipeline.json")
+            _reg = json.load(open(_pp, encoding="utf-8"))
+            def _rv(_k, _d):
+                _e = _reg.get(_k)
+                if isinstance(_e, dict) and _e.get("enabled", True):
+                    return _e.get("value", _d)
+                return _d
+            _th = {"words": tuple(_rv("toc_sidecar.author_suffix_words", [3, 2])),
+                   "seg": tuple(_rv("toc_sidecar.author_seg_len", [5, 45])),
+                   "min": int(_rv("toc_sidecar.min_title_len", 8)),
+                   "skip": tuple(_rv("toc_sidecar.non_chapter_prefixes",
+                                     ["Part", "Contents", "Acknowledgments", "Introduction", "Copyrighted"])),
+                   "keep": tuple(_rv("toc_sidecar.keep_prefixes", ["Further Reading"]))}
+        except Exception:
+            pass
+        _parsed, _skipped = (_parse_toc_lines(_raw_pages, 0, len(_raw_pages) - 1, _official, _th)
+                             if region else ([], []))
+        _entries_l = [{"title": _official.get(normalize(e["title"]), e["title"]),
+                       "page": e["page"],
+                       "authors": e["authors"], "level": 1} for e in _parsed]
+        _doc = {
+            "version": 2,
+            "stem": os.path.splitext(os.path.basename(args.input))[0],
+            "region": [region[0], region[1]] if region else None,
+            "entries": _entries_l,
+            "skipped": _skipped,
+            "debug_raw": [l for pg in _raw_pages for l in pg][:200],
+        }
+        with open(os.path.splitext(output)[0] + ".toc_entries.json",
+                  "w", encoding="utf-8") as _ef:
+            json.dump(_doc, _ef, ensure_ascii=False, indent=1)
+        print(f"[TOC] toc_entries sidecar：{len(_entries_l)} 条（跳过 {len(_skipped)}），"
+              f"含作者列 {sum(1 for e in _entries_l if e['authors'])} 条")
+    except Exception as _e:
+        _log("WARN", "TOC ", f"toc_entries 写出失败: {_e}")
 
     _lang_out = getattr(args, "_lang_code", None) or args.lang
     if _lang_out:
