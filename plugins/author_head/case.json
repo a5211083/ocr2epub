@@ -1,0 +1,12 @@
+{
+ "hook_api": "params-only",
+ "capability": "author_head",
+ "form": "页首作者名 running head（独立行=H1；行首胶着前缀=H2），多人论文集扫描残留",
+ "note": "消费者=renumber v0.9n52 --filter-params（删除权单点 T0-3/T0-6）。H1=页首段整行全等 known_authors 成员→删，前言豁免（首个章题前不删，v15d 撰稿人名录误删实证）；H2=行首全等作者名+空格前缀→剥，位置双证（页首+小写续流，或章题后篇首署名）+ and+作者共著豁免（v15b Grice&Strawson 误伤实证）；零触发休眠保险。数据依赖：known_authors/title_pages 经书级参数注入（数据文件归位见 plugins.json `_数据` 指针）。凡删裸 print 留痕。用户裁定 2026-11-29（形态命名整改 P1）。",
+ "defaults": {
+  "author_head": false
+ },
+ "params_doc": {
+  "author_head": "true=启用页首作者名页眉删除（H1 独立行+H2 胶着前缀，前言豁免在案）"
+ }
+}

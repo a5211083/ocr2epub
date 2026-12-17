@@ -1,0 +1,12 @@
+{
+ "hook_api": "params-only",
+ "capability": "bare_folio",
+ "form": "全集第 1 式裸页码行的流式删除（形态+单调序列双证）",
+ "note": "消费者=renumber v0.9n42 --filter-params（删除权单点 T0-3/T0-6）；无页眉书的专用形态，用户裁定 2026-11-27（'toc 没页眉那是另一回事，专门写插件'）。",
+ "defaults": {
+  "bare_folio_stream": false
+ },
+ "params_doc": {
+  "bare_folio_stream": "true=启用裸页码行流式删除（容缺 5、链长≥3，阈限为代码常量，改阈随版本戳）"
+ }
+}

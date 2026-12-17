@@ -1,0 +1,12 @@
+{
+ "hook_api": "params-only",
+ "capability": "paper_serial",
+ "form": "篇目印刷序号行（章题段紧邻前的 1-2 位裸数字段）",
+ "note": "消费者=renumber v0.9n52 --filter-params（删除权单点 T0-3/T0-6）。判据双证：①章题段紧邻前裸 1-2 位段（title_pages 参数锚题）；②全书候选序列单调递增（容缺 3），候选≥8 才执法——防散点误删。胶着章（题文同段）够不着，登记 A 漏 7 处遗留。凡删裸 print 留痕。用户裁定 2026-11-29（形态命名整改 P1）。",
+ "defaults": {
+  "paper_serial": false
+ },
+ "params_doc": {
+  "paper_serial": "true=启用篇目印刷序号删除（题前位置+全书序列递增双证）"
+ }
+}

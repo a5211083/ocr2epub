@@ -1,0 +1,12 @@
+{
+ "hook_api": 2,
+ "capability": "roman_page",
+ "form": "auto_split 罗马尾判别：folio 随页轮换（剥） vs 章号跨页重复（留）",
+ "note": "v0.10q 定稿：双案（Abel 需剥/eko 误剥）三版形态判别均实证不可分，归书级参数 strip_counting（true=计数期整列预剥，复刻 v0.10m；缺省=零剥零开销）。",
+ "defaults": {
+  "strip_counting": false
+ },
+ "params_doc": {
+  "strip_counting": "true 时 auto_split 计数期对罗马尾整列预剥（Abel 书启用）；其余书不启用"
+ }
+}

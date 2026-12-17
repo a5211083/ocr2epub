@@ -1,0 +1,12 @@
+{
+ "hook_api": "params-only",
+ "capability": "weak_anchor",
+ "form": "paren/paren2 页底弱锚注区的位置证放行（形态+页尾带+页序三证）",
+ "note": "消费者=renumber v0.9n43 --filter-params（判定/删除权单点 T0-3/T0-6）；无页眉、toc 无样例形态，用户裁定 2026-11-28（'该形态的插件=位置+形态+序列三证进配对器'）。放行一律 WARN 留痕。",
+ "defaults": {
+  "weak_anchor_zone": false
+ },
+ "params_doc": {
+  "weak_anchor_zone": "true=paren/paren2 注区以页尾带位置证替代硬边界（区顶行在页尾带即放行，v0.9n43 弱锚校准）"
+ }
+}

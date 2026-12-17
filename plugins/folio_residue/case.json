@@ -1,0 +1,13 @@
+{
+ "hook_api": "params-only",
+ "capability": "folio_residue",
+ "form": "存量页码伤清除（T3-31）：R1 章末/页末裸页码行删除，R2 重复词行尾页码剥离",
+ "note": "消费者=renumber v0.9n45 --filter-params（删除权单点 T0-3/T0-6）；书级开关 folio_residue=true；凡删/剥 WARN 留痕（RESI）；负例护栏：YEAR 形、页中裸行、注释区号不动。用户裁定 2026-11-28。与旧逻辑的定位：主判定仍是既有 _detect_pagenum_seqorder 结构链（LIS，min_chain=8，v0.9n17b 同源）；本插件只补链长够不着的阈下伤（R1 页末/章题前裸行=位置结构证，R2 同核重复词行=自证），不替代结构链。",
+ "defaults": {
+  "folio_residue": false
+ },
+ "params_doc": {
+  "folio_residue": "true=启用存量页码伤清除（R1 章末/页末裸行+章题前裸行；R2 同核重复词行剥尾数字）",
+  "folio_residue_r3": "true=R3 页首胶着页码剥离（休眠：位置单证据，v13e 误伤注号/引文年实证，待第二证据设计；无书启用；lacan 页首「85」遗留登记）"
+ }
+}
