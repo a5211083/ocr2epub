@@ -8,6 +8,14 @@
   "paren_entry_skip": false
  },
  "params_doc": {
-  "paren_entry_skip": "true 时，目录行呈『题名+点线+括号页码』即跳过：不提为章节题、不计 nonmatch 熔断（选本体目录：章节题=作者/类目行，条目=作品）"
+  "paren_entry_skip": "true 时，目录行呈『题名+点线+括号页码』即跳过：不提为章节题、不计 nonmatch 熔断（选本体目录：章节题=作者/类目行，条目=作品）",
+  "anchor_listing_guard": "false=关闭 v0.10s 锚定条目守卫（章题与页眉同形不可分的书，如 lacan）",
+  "watermark_strip": "true=on_source 清水印（独立行删/粘连剥尾），Analytic 案目录区碎裂根修",
+  "watermark_skip": "水印跳过集合",
+  "toc_entry_join": "目录条目折行合并开关",
+  "toc_start": "目录区起锚词（如 Contents）",
+  "toc_end": "目录区终锚词（如 Index）",
+  "known_authors": "作者名单 30 人（熔接行剥作者/起点确认）",
+  "title_pages": "[[题,页],...] 个案题名表——v1.13i 表驱动切点的权威题名录（analytic/saintsbury 在案）"
  }
 }
